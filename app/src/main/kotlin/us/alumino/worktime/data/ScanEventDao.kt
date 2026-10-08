@@ -14,7 +14,7 @@ interface ScanEventDao {
     @Query(
         """
         SELECT localDate, MIN(scannedAtMs) AS firstMs, MAX(scannedAtMs) AS lastMs,
-               COUNT(*) AS matchedCount
+               COUNT(DISTINCT slotStartMs) AS matchedCount
         FROM scan_event
         WHERE matched = 1
         GROUP BY localDate

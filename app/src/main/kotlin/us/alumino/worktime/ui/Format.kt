@@ -1,0 +1,49 @@
+package us.alumino.worktime.ui
+
+import java.time.Instant
+import java.time.LocalDate
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+
+/** Display formatting helpers (system zone, default locale). */
+object Format {
+    private val dayFmt = DateTimeFormatter.ofPattern("EEE, MMM d", Locale.getDefault())
+    private val hmFmt = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
+    private val nextFmt = DateTimeFormatter.ofPattern("EEE HH:mm", Locale.getDefault())
+    private val logFmt = DateTimeFormatter.ofPattern("MMM d HH:mm:ss", Locale.getDefault())
+
+    private fun zoned(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
+
+    /** "2026-10-08" -> "Thu, Oct 8" (falls back to the raw string if unparsable). */
+    fun day(localDate: String): String =
+        runCatching { LocalDate.parse(localDate).format(dayFmt) }.getOrDefault(localDate)
+
+    /** "08:00" */
+    fun hm(ms: Long): String = zoned(ms).format(hmFmt)
+
+    /** "Mon 12:29", or "none" when null. */
+    fun next(ms: Long?): String = ms?.let { zoned(it).format(nextFmt) } ?: "none"
+
+    /** "Oct 8 12:29:03" */
+    fun logTime(ms: Long): String = zoned(ms).format(logFmt)
+
+    /** "9h 30m", "45m", or "—" when the span is zero/negative. */
+    fun duration(ms: Long): String {
+        if (ms <= 0) return "—"
+        val totalMin = ms / 60_000
+        val h = totalMin / 60
+        val m = totalMin % 60
+        return if (h == 0L) "${m}m" else "${h}h ${m}m"
+    }
+
+    /** "−62 dBm" (typographic minus). */
+    fun dbm(rssi: Int): String = "${signed(rssi, plus = false)} dBm"
+
+    /** Signed integer with typographic minus: "−1", "0", "+1" (plus optional). */
+    fun signed(n: Int, plus: Boolean = true): String = when {
+        n < 0 -> "−${-n}"
+        n > 0 && plus -> "+$n"
+        else -> "$n"
+    }
+}
