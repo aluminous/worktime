@@ -5,3 +5,4 @@ local.properties
 *.iml
 .kotlin/
 .DS_Store
+gradle/gradle-daemon-jvm.properties

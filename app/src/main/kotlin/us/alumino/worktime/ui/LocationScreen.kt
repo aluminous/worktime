@@ -1,0 +1,351 @@
+package us.alumino.worktime.ui
+
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import us.alumino.worktime.App
+import us.alumino.worktime.data.LocationWithBssids
+import us.alumino.worktime.scan.WifiScanner
+
+private val BSSID_RE = Regex("^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
+private const val DEFAULT_MIN_RSSI = -75
+
+private fun parseRssi(text: String): Int? =
+    text.trim().replace('−', '-').toIntOrNull()?.takeIf { it in -127..0 }
+
+/** Editor for one location's BSSIDs and minimum signal. Calls [onBack] if the location disappears. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun LocationScreen(locationId: Long, permissions: PermissionState, onBack: () -> Unit) {
+    val all by remember { App.instance.locations.locations() }.collectAsState(initial = null)
+    val list = all
+    val current = list?.firstOrNull { it.location.id == locationId }
+    if (list != null && current == null) {
+        LaunchedEffect(locationId) { onBack() }
+    }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text(current?.location?.name ?: "") },
+                navigationIcon = {
+                    IconButton(onClick = onBack) {
+                        Text("←", style = MaterialTheme.typography.titleLarge)
+                    }
+                },
+            )
+        }
+    ) { inner ->
+        if (list != null && current != null) {
+            // Keyed so the threshold fields initialise from the loaded location exactly once.
+            key(locationId) {
+                LocationEditor(
+                    current = current,
+                    others = list.filter { it.location.id != locationId },
+                    permissions = permissions,
+                    contentPadding = PaddingValues(
+                        start = 16.dp,
+                        end = 16.dp,
+                        top = inner.calculateTopPadding() + 8.dp,
+                        bottom = inner.calculateBottomPadding() + 16.dp,
+                    ),
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LocationEditor(
+    current: LocationWithBssids,
+    others: List<LocationWithBssids>,
+    permissions: PermissionState,
+    contentPadding: PaddingValues,
+) {
+    val ctx = LocalContext.current
+    val repo = App.instance.locations
+    val scope = rememberCoroutineScope()
+    val id = current.location.id
+    val designated = remember(current) { current.bssids.map { it.bssid }.toSet() }
+    // bssid -> names of the other locations that already use it.
+    val elsewhere = remember(others) {
+        others.flatMap { o -> o.bssids.map { it.bssid to o.location.name } }
+            .groupBy({ it.first }, { it.second })
+    }
+
+    var manual by remember { mutableStateOf("") }
+    var manualError by remember { mutableStateOf<String?>(null) }
+
+    val initialMin = current.location.minRssi
+    var rssiOn by remember { mutableStateOf(initialMin != null) }
+    var rssiText by remember { mutableStateOf((initialMin ?: DEFAULT_MIN_RSSI).toString()) }
+    val rssiValue = parseRssi(rssiText)
+
+    var scanning by remember { mutableStateOf(false) }
+    var outcome by remember { mutableStateOf<WifiScanner.ScanOutcome?>(null) }
+    var scanError by remember { mutableStateOf<String?>(null) }
+
+    // Writes are launched per keystroke/tap; the (FIFO) mutex keeps them in order.
+    val writeLock = remember { Mutex() }
+
+    fun setMin(v: Int?) {
+        scope.launch { writeLock.withLock { repo.setMinRssi(id, v) } }
+    }
+
+    fun setMember(bssid: String, member: Boolean) {
+        scope.launch {
+            writeLock.withLock { if (member) repo.addBssid(id, bssid) else repo.removeBssid(id, bssid) }
+        }
+    }
+
+    fun addManual() {
+        val b = manual.trim().lowercase()
+        if (BSSID_RE.matches(b)) {
+            setMember(b, true)
+            manual = ""
+            manualError = null
+        } else {
+            manualError = "Expected aa:bb:cc:dd:ee:ff"
+        }
+    }
+
+    fun startScan() {
+        scanning = true
+        scanError = null
+        scope.launch {
+            try {
+                outcome = WifiScanner(ctx).scanOnce()
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                scanError = "Scan failed: ${e.message ?: e.javaClass.simpleName}"
+            } finally {
+                scanning = false
+            }
+        }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        item(key = "designated-header") {
+            Text("Designated", style = MaterialTheme.typography.titleMedium)
+        }
+        if (designated.isEmpty()) {
+            item(key = "designated-empty") {
+                Text(
+                    "None yet. Scan below or add one manually.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        } else {
+            items(designated.sorted(), key = { "d-$it" }) { b ->
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        b,
+                        Modifier.weight(1f),
+                        fontFamily = FontFamily.Monospace,
+                        style = MaterialTheme.typography.bodyLarge,
+                    )
+                    IconButton(onClick = { setMember(b, false) }) {
+                        Text("✕", color = MaterialTheme.colorScheme.error)
+                    }
+                }
+            }
+        }
+        item(key = "manual") {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = manual,
+                    onValueChange = { manual = it; manualError = null },
+                    modifier = Modifier.weight(1f),
+                    label = { Text("BSSID") },
+                    placeholder = { Text("aa:bb:cc:dd:ee:ff") },
+                    singleLine = true,
+                    isError = manualError != null,
+                    supportingText = manualError?.let { msg -> { Text(msg) } },
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(fontFamily = FontFamily.Monospace),
+                    keyboardOptions = KeyboardOptions(
+                        keyboardType = KeyboardType.Ascii,
+                        imeAction = ImeAction.Done,
+                    ),
+                    keyboardActions = KeyboardActions(onDone = { addManual() }),
+                )
+                Spacer(Modifier.width(8.dp))
+                Button(onClick = { addManual() }, enabled = manual.isNotBlank()) { Text("Add") }
+            }
+        }
+        item(key = "rssi") {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Minimum signal", style = MaterialTheme.typography.bodyLarge)
+                    Text(
+                        "A match requires RSSI ≥ this value",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                OutlinedTextField(
+                    value = rssiText,
+                    onValueChange = { text ->
+                        rssiText = text
+                        val v = parseRssi(text)
+                        if (rssiOn && v != null) setMin(v)
+                    },
+                    modifier = Modifier.width(110.dp),
+                    enabled = rssiOn,
+                    singleLine = true,
+                    isError = rssiOn && rssiValue == null,
+                    suffix = { Text("dBm") },
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
+                )
+                Spacer(Modifier.width(8.dp))
+                Switch(
+                    checked = rssiOn,
+                    onCheckedChange = { on ->
+                        rssiOn = on
+                        if (on) {
+                            val v = rssiValue ?: DEFAULT_MIN_RSSI
+                            rssiText = v.toString()
+                            setMin(v)
+                        } else {
+                            setMin(null)
+                        }
+                    },
+                )
+            }
+        }
+        item(key = "scan-divider") { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
+        item(key = "scan-controls") {
+            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Button(onClick = { startScan() }, enabled = !scanning) { Text("Scan") }
+                    Spacer(Modifier.width(12.dp))
+                    if (scanning) {
+                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Scanning…", style = MaterialTheme.typography.bodyMedium)
+                    } else {
+                        outcome?.let {
+                            Text(
+                                "source: ${it.source} · ${it.networks.size} networks",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+                if (!permissions.fineLocation) {
+                    Hint("Precise location permission is required to see scan results.")
+                } else if (!permissions.locationServicesOn) {
+                    Hint("Location services are off; scan results will be empty.")
+                }
+                outcome?.let {
+                    if (!scanning && it.source != "scan") {
+                        Hint("Scan throttled; results may be cached.")
+                    }
+                }
+                scanError?.let { Hint(it) }
+            }
+        }
+        val networks = outcome?.networks.orEmpty()
+        items(networks, key = { "n-${it.bssid}" }) { n ->
+            NetworkRow(
+                n,
+                checked = n.bssid in designated,
+                otherLocations = elsewhere[n.bssid].orEmpty(),
+            ) { checked -> setMember(n.bssid, checked) }
+        }
+    }
+}
+
+@Composable
+private fun Hint(text: String) {
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.error)
+}
+
+@Composable
+private fun NetworkRow(
+    n: WifiScanner.Network,
+    checked: Boolean,
+    otherLocations: List<String>,
+    onToggle: (Boolean) -> Unit,
+) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .clickable { onToggle(!checked) },
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Checkbox(checked = checked, onCheckedChange = onToggle)
+        Column(Modifier.weight(1f)) {
+            Text(n.bssid, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyLarge)
+            if (n.ssid.isEmpty()) {
+                Text(
+                    "<hidden>",
+                    fontStyle = FontStyle.Italic,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            } else {
+                Text(n.ssid, style = MaterialTheme.typography.bodySmall)
+            }
+            if (otherLocations.isNotEmpty()) {
+                Text(
+                    "in " + otherLocations.joinToString(", "),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.tertiary,
+                )
+            }
+        }
+        Text(Format.dbm(n.rssi), style = MaterialTheme.typography.bodyMedium)
+    }
+}

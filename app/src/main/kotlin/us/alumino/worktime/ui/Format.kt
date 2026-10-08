@@ -26,6 +26,18 @@ object Format {
     /** "12:29:03" */
     fun hms(ms: Long): String = zoned(ms).format(hmsFmt)
 
+    /** "08:00 – 17:30" (en dash). */
+    fun range(firstMs: Long, lastMs: Long): String = "${hm(firstMs)} – ${hm(lastMs)}"
+
+    /** "1 slot" / "19 slots". */
+    fun slots(n: Int): String = if (n == 1) "1 slot" else "$n slots"
+
+    /** "1 BSSID" / "2 BSSIDs". */
+    fun bssids(n: Int): String = if (n == 1) "1 BSSID" else "$n BSSIDs"
+
+    /** "Work −50 dBm" for one location match. */
+    fun match(name: String, rssi: Int): String = "$name ${dbm(rssi)}"
+
     /** "Mon 12:29", or "none" when null. */
     fun next(ms: Long?): String = ms?.let { zoned(it).format(nextFmt) } ?: "none"
 

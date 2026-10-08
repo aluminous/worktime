@@ -8,34 +8,21 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
 
-/** Plain SharedPreferences wrapper. BSSIDs are always stored lowercase. */
+/**
+ * Plain SharedPreferences wrapper. Locations and their BSSIDs live in Room;
+ * [targetCount] is a synchronous mirror of the number of designated BSSIDs
+ * (all locations) so alarm code can check it without touching the database.
+ */
 class Prefs(context: Context) {
 
     data class Snapshot(
-        val bssids: Set<String>,
-        val minRssi: Int?,
         val enabled: Boolean,
         val aggressiveMode: Boolean,
+        val targetCount: Int,
     )
 
     private val sp: SharedPreferences =
         context.applicationContext.getSharedPreferences(FILE, Context.MODE_PRIVATE)
-
-    var bssids: Set<String>
-        get() = sp.getStringSet(KEY_BSSIDS, null)?.toSet() ?: emptySet()
-        set(value) {
-            val normalized = value.map { it.trim().lowercase() }.filter { it.isNotEmpty() }.toSet()
-            sp.edit().putStringSet(KEY_BSSIDS, normalized).apply()
-        }
-
-    /** Minimum RSSI (dBm) for a match; null = no threshold. */
-    var minRssi: Int?
-        get() = if (sp.contains(KEY_MIN_RSSI)) sp.getInt(KEY_MIN_RSSI, 0) else null
-        set(value) {
-            sp.edit().apply {
-                if (value == null) remove(KEY_MIN_RSSI) else putInt(KEY_MIN_RSSI, value)
-            }.apply()
-        }
 
     var enabled: Boolean
         get() = sp.getBoolean(KEY_ENABLED, true)
@@ -45,7 +32,35 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_AGGRESSIVE, false)
         set(value) = sp.edit().putBoolean(KEY_AGGRESSIVE, value).apply()
 
-    fun snapshot(): Snapshot = Snapshot(bssids, minRssi, enabled, aggressiveMode)
+    /**
+     * Number of location_bssid rows. Maintained by LocationRepository. Before the
+     * first seeding after the v1 -> v2 upgrade it falls back to the legacy BSSID
+     * count so the alarm is not cancelled in that window.
+     */
+    var targetCount: Int
+        get() = if (sp.contains(KEY_TARGET_COUNT)) sp.getInt(KEY_TARGET_COUNT, 0) else legacyBssids().size
+        set(value) = sp.edit().putInt(KEY_TARGET_COUNT, value).apply()
+
+    /** True once LocationRepository.ensureSeeded has run (so it never re-seeds). */
+    var locationsSeeded: Boolean
+        get() = sp.getBoolean(KEY_LOCATIONS_SEEDED, false)
+        set(value) = sp.edit().putBoolean(KEY_LOCATIONS_SEEDED, value).apply()
+
+    /** v1 designated BSSIDs (lowercase); only read by the v2 seeding. */
+    fun legacyBssids(): Set<String> =
+        sp.getStringSet(KEY_LEGACY_BSSIDS, null)
+            ?.map { it.trim().lowercase() }?.filter { it.isNotEmpty() }?.toSet()
+            ?: emptySet()
+
+    /** v1 global minimum RSSI (dBm), null = none; only read by the v2 seeding. */
+    fun legacyMinRssi(): Int? =
+        if (sp.contains(KEY_LEGACY_MIN_RSSI)) sp.getInt(KEY_LEGACY_MIN_RSSI, 0) else null
+
+    fun clearLegacy() {
+        sp.edit().remove(KEY_LEGACY_BSSIDS).remove(KEY_LEGACY_MIN_RSSI).apply()
+    }
+
+    fun snapshot(): Snapshot = Snapshot(enabled, aggressiveMode, targetCount)
 
     /** Emits the current snapshot, then a new one after every preference change. */
     fun flow(): Flow<Snapshot> = callbackFlow {
@@ -59,9 +74,11 @@ class Prefs(context: Context) {
 
     private companion object {
         const val FILE = "worktime"
-        const val KEY_BSSIDS = "bssids"
-        const val KEY_MIN_RSSI = "min_rssi"
+        const val KEY_LEGACY_BSSIDS = "bssids"
+        const val KEY_LEGACY_MIN_RSSI = "min_rssi"
         const val KEY_ENABLED = "enabled"
         const val KEY_AGGRESSIVE = "aggressive_mode"
+        const val KEY_TARGET_COUNT = "target_count"
+        const val KEY_LOCATIONS_SEEDED = "locations_seeded"
     }
 }

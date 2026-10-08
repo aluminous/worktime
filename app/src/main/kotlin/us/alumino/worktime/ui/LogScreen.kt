@@ -31,13 +31,16 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import us.alumino.worktime.App
-import us.alumino.worktime.data.ScanEvent
+import us.alumino.worktime.data.EventWithMatches
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LogScreen(onBack: () -> Unit) {
     val dao = App.instance.db.scanEventDao()
     val events by remember { dao.recent(500) }.collectAsState(initial = emptyList())
+    val locations by remember { App.instance.locations.locations() }.collectAsState(initial = emptyList())
+    // id -> Location, for labelling matches by name in sort order.
+    val byId = remember(locations) { locations.associate { it.location.id to it.location } }
     val scope = rememberCoroutineScope()
     var confirmClear by remember { mutableStateOf(false) }
 
@@ -77,7 +80,13 @@ fun LogScreen(onBack: () -> Unit) {
                     )
                 }
             }
-            items(events, key = { it.id }) { e -> EventRow(e) }
+            items(events, key = { it.event.id }) { em ->
+                val names = em.matches
+                    .sortedWith(compareBy({ byId[it.locationId]?.sortOrder ?: Int.MAX_VALUE }, { it.locationId }))
+                    .map { byId[it.locationId]?.name ?: "#${it.locationId}" }
+                    .distinct()
+                EventRow(em, names)
+            }
         }
     }
 
@@ -100,7 +109,8 @@ fun LogScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun EventRow(e: ScanEvent) {
+private fun EventRow(em: EventWithMatches, matchedNames: List<String>) {
+    val e = em.event
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -111,8 +121,11 @@ private fun EventRow(e: ScanEvent) {
                 style = MaterialTheme.typography.bodyMedium,
             )
             Text(
-                if (e.matched) "✓" + (e.rssi?.let { " " + Format.dbm(it) } ?: "")
-                else "✗" + (e.rssi?.let { " " + Format.dbm(it) } ?: ""),
+                listOfNotNull(
+                    if (e.matched) "✓" else "✗",
+                    matchedNames.joinToString(", ").ifEmpty { null },
+                    e.rssi?.let { Format.dbm(it) },
+                ).joinToString(" "),
                 color = if (e.matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
                 style = MaterialTheme.typography.bodyMedium,
             )

@@ -24,6 +24,7 @@ import kotlinx.coroutines.withContext
 import us.alumino.worktime.App
 import us.alumino.worktime.TAG
 import us.alumino.worktime.data.ScanEvent
+import us.alumino.worktime.data.ScanMatch
 import us.alumino.worktime.schedule.AlarmScheduler
 import us.alumino.worktime.schedule.SlotSchedule
 import java.time.Instant
@@ -118,30 +119,43 @@ class SlotScanService : Service() {
     }
 
     private suspend fun scanAndRecord(slotStartMs: Long, offsetMin: Int, prefix: String) {
-        val prefs = App.instance.prefs
+        val targets = App.instance.locations.targets()
         val outcome = scanner.scanOnce()
         val conn = connected.current()
-        val result = Matcher.evaluate(prefs.bssids, prefs.minRssi, conn, outcome.networks)
+        val matches = Matcher.evaluate(targets, conn, outcome.networks)
+        val best = matches.maxByOrNull { it.rssi }
         val scannedAt = System.currentTimeMillis()
-        val source = prefix + outcome.source + if (result.via == "connected") "+connected" else ""
+        val source = prefix + outcome.source +
+            if (matches.any { it.via == "connected" }) "+connected" else ""
         val event = ScanEvent(
             slotStartMs = slotStartMs,
             offsetMin = offsetMin,
             scannedAtMs = scannedAt,
             localDate = Instant.ofEpochMilli(slotStartMs).atZone(ZoneId.systemDefault())
                 .toLocalDate().toString(),
-            matched = result.matched,
-            rssi = result.rssi,
+            matched = matches.isNotEmpty(),
+            rssi = best?.rssi,
             source = source,
             resultCount = outcome.networks.size,
-            ageMs = result.ageMs,
+            ageMs = best?.ageMs,
         )
-        App.instance.db.scanEventDao().insert(event)
+        val rows = matches.map {
+            ScanMatch(
+                eventId = 0,
+                locationId = it.locationId,
+                bssid = it.bssid,
+                rssi = it.rssi,
+                via = it.via,
+                ageMs = it.ageMs,
+            )
+        }
+        App.instance.db.scanEventDao().insertWithMatches(event, rows)
         Log.i(
             TAG,
             "scan slot=${Instant.ofEpochMilli(slotStartMs)} off=$offsetMin source=$source " +
-                "n=${outcome.networks.size} matched=${result.matched} via=${result.via} " +
-                "rssi=${result.rssi} age=${result.ageMs} connected=$conn",
+                "n=${outcome.networks.size} targets=${targets.size} " +
+                "matched=${matches.map { "${it.locationId}:${it.via}:${it.rssi}" }} " +
+                "rssi=${best?.rssi} age=${best?.ageMs} connected=$conn",
         )
     }
 

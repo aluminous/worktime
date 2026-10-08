@@ -39,7 +39,7 @@ object AlarmScheduler {
     fun ensureNextAlarm(ctx: Context, afterMs: Long) {
         val app = ctx.applicationContext
         val prefs = App.instance.prefs
-        if (!prefs.enabled || prefs.bssids.isEmpty()) {
+        if (!prefs.enabled || prefs.targetCount == 0) {
             Log.i(TAG, "alarm: disabled or no BSSIDs; cancelling")
             cancel(app)
             return

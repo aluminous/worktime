@@ -3,29 +3,45 @@ package us.alumino.worktime.data
 import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
+import androidx.room.Transaction
 import kotlinx.coroutines.flow.Flow
 
 @Dao
 interface ScanEventDao {
 
     @Insert
-    suspend fun insert(e: ScanEvent)
+    suspend fun insert(e: ScanEvent): Long
+
+    @Insert
+    suspend fun insertMatches(matches: List<ScanMatch>)
+
+    /** Inserts [event] and its [matches] (their eventId is replaced by the new row id). */
+    @Transaction
+    suspend fun insertWithMatches(event: ScanEvent, matches: List<ScanMatch>): Long {
+        val id = insert(event)
+        if (matches.isNotEmpty()) insertMatches(matches.map { it.copy(eventId = id) })
+        return id
+    }
 
     @Query(
         """
-        SELECT localDate, MIN(scannedAtMs) AS firstMs, MAX(scannedAtMs) AS lastMs,
-               COUNT(DISTINCT slotStartMs) AS matchedCount
-        FROM scan_event
-        WHERE matched = 1
-        GROUP BY localDate
-        ORDER BY localDate DESC
+        SELECT e.localDate AS localDate, l.id AS locationId, l.name AS name,
+               MIN(e.scannedAtMs) AS firstMs, MAX(e.scannedAtMs) AS lastMs,
+               COUNT(DISTINCT e.slotStartMs) AS slotCount
+        FROM scan_match m
+        JOIN scan_event e ON e.id = m.eventId
+        JOIN location l ON l.id = m.locationId
+        GROUP BY e.localDate, l.id
+        ORDER BY e.localDate DESC, l.sortOrder, l.id
         """
     )
-    fun daySummaries(): Flow<List<DaySummary>>
+    fun daySummaries(): Flow<List<DayLocationSummary>>
 
+    @Transaction
     @Query("SELECT * FROM scan_event ORDER BY scannedAtMs DESC LIMIT :limit")
-    fun recent(limit: Int): Flow<List<ScanEvent>>
+    fun recent(limit: Int): Flow<List<EventWithMatches>>
 
+    @Transaction
     @Query(
         """
         SELECT * FROM scan_event
@@ -33,8 +49,9 @@ interface ScanEventDao {
         ORDER BY slotStartMs ASC, offsetMin ASC, scannedAtMs ASC
         """
     )
-    fun eventsForDate(localDate: String): Flow<List<ScanEvent>>
+    fun eventsForDate(localDate: String): Flow<List<EventWithMatches>>
 
+    /** Deletes all events; their matches go with them (FK cascade). */
     @Query("DELETE FROM scan_event")
     suspend fun deleteAll()
 }

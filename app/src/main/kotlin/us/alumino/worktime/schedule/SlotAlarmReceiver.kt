@@ -81,7 +81,7 @@ class SlotAlarmReceiver : BroadcastReceiver() {
         fun preflight(ctx: Context): String? {
             val prefs = App.instance.prefs
             if (!prefs.enabled) return "disabled"
-            if (prefs.bssids.isEmpty()) return "no_bssids"
+            if (prefs.targetCount == 0) return "no_bssids"
             if (ctx.checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) !=
                 PackageManager.PERMISSION_GRANTED
             ) return "no_fine_location"

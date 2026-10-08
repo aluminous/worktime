@@ -3,7 +3,13 @@ package us.alumino.worktime
 import android.app.Application
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
 import us.alumino.worktime.data.AppDatabase
+import us.alumino.worktime.data.LocationRepository
 
 const val TAG = "WorkTime"
 
@@ -11,6 +17,10 @@ class App : Application() {
 
     val db: AppDatabase by lazy { AppDatabase.build(this) }
     val prefs: Prefs by lazy { Prefs(this) }
+    val locations: LocationRepository by lazy { LocationRepository(this, db, prefs) }
+
+    /** Process-lifetime scope for fire-and-forget background work. */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     override fun onCreate() {
         super.onCreate()
@@ -21,6 +31,13 @@ class App : Application() {
             NotificationManager.IMPORTANCE_LOW,
         )
         getSystemService(NotificationManager::class.java).createNotificationChannel(channel)
+        appScope.launch {
+            try {
+                locations.ensureSeeded()
+            } catch (e: Exception) {
+                Log.e(TAG, "locations: seeding failed", e)
+            }
+        }
     }
 
     companion object {

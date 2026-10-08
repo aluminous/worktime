@@ -28,15 +28,38 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import us.alumino.worktime.App
+import us.alumino.worktime.data.EventWithMatches
+import us.alumino.worktime.data.LocationWithBssids
 import us.alumino.worktime.data.ScanEvent
+import us.alumino.worktime.data.ScanMatch
 import us.alumino.worktime.schedule.SlotSchedule
 import java.time.LocalDate
 import java.time.ZoneId
 
 /** One slot on the day: its rows (empty = expected workday slot with no data). */
-private data class SlotGroup(val slotStartMs: Long, val events: List<ScanEvent>)
+private data class SlotGroup(val slotStartMs: Long, val events: List<EventWithMatches>)
 
-private data class DayStats(val firstMs: Long, val lastMs: Long, val matchedSlots: Int)
+/** One location's matches on the day. */
+private data class LocationStats(
+    val locationId: Long,
+    val name: String,
+    val firstMs: Long,
+    val lastMs: Long,
+    val matchedSlots: Int,
+)
+
+/** Location id -> display name and sort position, from the locations flow. */
+private class Names(locations: List<LocationWithBssids>) {
+    private val byId = locations.associate { it.location.id to it.location }
+
+    fun name(id: Long): String = byId[id]?.name ?: "#$id"
+
+    fun order(id: Long): Int = byId[id]?.sortOrder ?: Int.MAX_VALUE
+
+    /** Matches in location sort order. */
+    fun sorted(matches: List<ScanMatch>): List<ScanMatch> =
+        matches.sortedWith(compareBy({ order(it.locationId) }, { it.locationId }))
+}
 
 private const val SKIPPED_PREFIX = "skipped:"
 
@@ -44,22 +67,27 @@ private const val SKIPPED_PREFIX = "skipped:"
 private fun manualPrefix(source: String): String? =
     listOf("runnow:", "test:").firstOrNull { source.startsWith(it) }?.removeSuffix(":")
 
-private fun dayStats(events: List<ScanEvent>): DayStats? {
-    val matched = events.filter { it.matched }
-    if (matched.isEmpty()) return null
-    return DayStats(
-        firstMs = matched.minOf { it.scannedAtMs },
-        lastMs = matched.maxOf { it.scannedAtMs },
-        matchedSlots = matched.map { it.slotStartMs }.distinct().size,
-    )
-}
+private fun locationStats(events: List<EventWithMatches>, names: Names): List<LocationStats> =
+    events
+        .flatMap { e -> e.matches.map { m -> m.locationId to e.event } }
+        .groupBy({ it.first }, { it.second })
+        .map { (locId, evs) ->
+            LocationStats(
+                locationId = locId,
+                name = names.name(locId),
+                firstMs = evs.minOf { it.scannedAtMs },
+                lastMs = evs.maxOf { it.scannedAtMs },
+                matchedSlots = evs.map { it.slotStartMs }.distinct().size,
+            )
+        }
+        .sortedWith(compareBy({ names.order(it.locationId) }, { it.locationId }))
 
 /**
  * Groups [events] by slot and, on a workday, adds empty groups for scheduled
  * slots that already started (before [nowMs]) but have no rows at all.
  */
-private fun slotGroups(localDate: String, events: List<ScanEvent>, nowMs: Long): List<SlotGroup> {
-    val bySlot = events.groupBy { it.slotStartMs }
+private fun slotGroups(localDate: String, events: List<EventWithMatches>, nowMs: Long): List<SlotGroup> {
+    val bySlot = events.groupBy { it.event.slotStartMs }
     val missing = runCatching { LocalDate.parse(localDate) }.getOrNull()
         ?.takeIf { SlotSchedule.isWorkday(it) }
         ?.let { date ->
@@ -78,6 +106,8 @@ private fun slotGroups(localDate: String, events: List<ScanEvent>, nowMs: Long):
 fun DayScreen(localDate: String, onBack: () -> Unit) {
     val dao = App.instance.db.scanEventDao()
     val events by remember(localDate) { dao.eventsForDate(localDate) }.collectAsState(initial = null)
+    val locations by remember { App.instance.locations.locations() }.collectAsState(initial = emptyList())
+    val names = remember(locations) { Names(locations) }
 
     Scaffold(
         topBar = {
@@ -95,7 +125,7 @@ fun DayScreen(localDate: String, onBack: () -> Unit) {
         // Re-evaluated whenever the events change (each new scan), which keeps "no data" gaps current.
         val nowMs = System.currentTimeMillis()
         val groups = remember(rows) { rows?.let { slotGroups(localDate, it, nowMs) }.orEmpty() }
-        val stats = remember(rows) { rows?.let { dayStats(it) } }
+        val stats = remember(rows, names) { rows?.let { locationStats(it, names) }.orEmpty() }
 
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
@@ -118,44 +148,55 @@ fun DayScreen(localDate: String, onBack: () -> Unit) {
                 }
                 return@LazyColumn
             }
-            item(key = "header") { HeaderCard(stats) }
-            items(groups, key = { it.slotStartMs }) { g -> SlotSection(g) }
+            if (stats.isEmpty()) {
+                item(key = "header-none") { NoMatchCard() }
+            } else {
+                items(stats, key = { "loc-${it.locationId}" }) { st -> LocationCard(st) }
+            }
+            items(groups, key = { it.slotStartMs }) { g -> SlotSection(g, names) }
         }
     }
 }
 
 @Composable
-private fun HeaderCard(stats: DayStats?) {
+private fun NoMatchCard() {
+    Card(Modifier.fillMaxWidth()) {
+        Text(
+            "No matched scans.",
+            Modifier.padding(16.dp),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+}
+
+@Composable
+private fun LocationCard(st: LocationStats) {
     Card(Modifier.fillMaxWidth()) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (stats == null) {
-                Text(
-                    "No matched scans.",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Duration", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                    Text(Format.duration(stats.lastMs - stats.firstMs), style = MaterialTheme.typography.titleSmall)
-                }
-                Text("First match: ${Format.hm(stats.firstMs)}", style = MaterialTheme.typography.bodyMedium)
-                Text("Last match: ${Format.hm(stats.lastMs)}", style = MaterialTheme.typography.bodyMedium)
-                Text("Matched slots: ${stats.matchedSlots}", style = MaterialTheme.typography.bodyMedium)
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(st.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
+                Text(Format.duration(st.lastMs - st.firstMs), style = MaterialTheme.typography.titleSmall)
             }
+            Text("First match: ${Format.hm(st.firstMs)}", style = MaterialTheme.typography.bodyMedium)
+            Text("Last match: ${Format.hm(st.lastMs)}", style = MaterialTheme.typography.bodyMedium)
+            Text("Matched slots: ${st.matchedSlots}", style = MaterialTheme.typography.bodyMedium)
         }
     }
 }
 
 @Composable
-private fun SlotSection(g: SlotGroup) {
+private fun SlotSection(g: SlotGroup, names: Names) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val rows = g.events
-    val skipped = rows.size == 1 && rows[0].source.startsWith(SKIPPED_PREFIX)
-    val anyMatched = rows.any { it.matched }
-    val bestRssi = rows.filter { it.matched }.mapNotNull { it.rssi }.maxOrNull()
+    val skipped = rows.size == 1 && rows[0].event.source.startsWith(SKIPPED_PREFIX)
+    val anyMatched = rows.any { it.event.matched }
+    val slotMatches = rows.flatMap { it.matches }
+    val matchedNames = names.sorted(slotMatches).map { names.name(it.locationId) }.distinct()
+    val bestRssi = slotMatches.maxOfOrNull { it.rssi }
+        ?: rows.filter { it.event.matched }.mapNotNull { it.event.rssi }.maxOrNull()
     // Label manual runs ("runnow", "test") when every row in the slot shares that prefix.
-    val manual = rows.map { manualPrefix(it.source) }.distinct().singleOrNull()
+    val manual = rows.map { manualPrefix(it.event.source) }.distinct().singleOrNull()
 
     Column(Modifier.fillMaxWidth()) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
@@ -169,7 +210,11 @@ private fun SlotSection(g: SlotGroup) {
                 rows.isEmpty() -> Text("no data", style = MaterialTheme.typography.bodyMedium, color = dim)
                 skipped -> Text("skipped", style = MaterialTheme.typography.bodyMedium, color = dim)
                 anyMatched -> Text(
-                    "✓" + (bestRssi?.let { " " + Format.dbm(it) } ?: ""),
+                    listOfNotNull(
+                        "✓",
+                        matchedNames.joinToString(", ").ifEmpty { null },
+                        bestRssi?.let { Format.dbm(it) },
+                    ).joinToString(" "),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.primary,
                 )
@@ -180,14 +225,18 @@ private fun SlotSection(g: SlotGroup) {
                 )
             }
         }
-        rows.forEach { e -> ScanLine(e) }
+        rows.forEach { e -> ScanLine(e, names) }
         HorizontalDivider(Modifier.padding(top = 8.dp))
     }
 }
 
 @Composable
-private fun ScanLine(e: ScanEvent) {
+private fun ScanLine(em: EventWithMatches, names: Names) {
+    val e = em.event
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    // Each match as "Work −50 dBm"; fall back to the event's RSSI if it has no match rows.
+    val matchParts = names.sorted(em.matches).map { Format.match(names.name(it.locationId), it.rssi) }
+        .ifEmpty { listOfNotNull(e.rssi?.let { Format.dbm(it) }) }
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             Format.signed(e.offsetMin).padStart(2) + "  " + Format.hms(e.scannedAtMs),
@@ -202,11 +251,7 @@ private fun ScanLine(e: ScanEvent) {
         )
         Spacer(Modifier.width(8.dp))
         Text(
-            listOfNotNull(
-                e.rssi?.let { Format.dbm(it) },
-                e.source,
-                "${e.resultCount} results",
-            ).joinToString(" · "),
+            (matchParts + e.source + "${e.resultCount} results").joinToString(" · "),
             Modifier.weight(1f),
             style = MaterialTheme.typography.bodySmall,
             color = dim,

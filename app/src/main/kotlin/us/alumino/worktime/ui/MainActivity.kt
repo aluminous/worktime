@@ -18,7 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import us.alumino.worktime.schedule.AlarmScheduler
 
-enum class Screen { MAIN, PICKER, LOG, DAY }
+enum class Screen { MAIN, LOCATIONS, LOCATION, LOG, DAY }
 
 class MainActivity : ComponentActivity() {
 
@@ -39,7 +39,11 @@ class MainActivity : ComponentActivity() {
                 var screen by rememberSaveable { mutableStateOf(Screen.MAIN) }
                 // localDate ("yyyy-MM-dd") shown by Screen.DAY.
                 var selectedDate by rememberSaveable { mutableStateOf<String?>(null) }
-                BackHandler(enabled = screen != Screen.MAIN) { screen = Screen.MAIN }
+                // Location edited by Screen.LOCATION.
+                var selectedLocationId by rememberSaveable { mutableStateOf<Long?>(null) }
+                BackHandler(enabled = screen != Screen.MAIN) {
+                    screen = if (screen == Screen.LOCATION) Screen.LOCATIONS else Screen.MAIN
+                }
                 when (screen) {
                     Screen.MAIN -> MainScreen(
                         permissions = permissions,
@@ -51,10 +55,25 @@ class MainActivity : ComponentActivity() {
                             screen = Screen.DAY
                         },
                     )
-                    Screen.PICKER -> PickerScreen(
-                        permissions = permissions,
+                    Screen.LOCATIONS -> LocationsScreen(
+                        onOpen = {
+                            selectedLocationId = it
+                            screen = Screen.LOCATION
+                        },
                         onBack = { screen = Screen.MAIN },
                     )
+                    Screen.LOCATION -> {
+                        val id = selectedLocationId
+                        if (id == null) {
+                            LaunchedEffect(Unit) { screen = Screen.LOCATIONS }
+                        } else {
+                            LocationScreen(
+                                locationId = id,
+                                permissions = permissions,
+                                onBack = { screen = Screen.LOCATIONS },
+                            )
+                        }
+                    }
                     Screen.LOG -> LogScreen(onBack = { screen = Screen.MAIN })
                     Screen.DAY -> {
                         val date = selectedDate
