@@ -18,7 +18,7 @@ import java.time.Instant
 import java.time.ZoneId
 
 /**
- * Fires at slot start - 1 min. Preflights everything a background-started
+ * Fires at the slot's first scan (slot start + min(offsets)). Preflights everything a background-started
  * location FGS needs; only then starts [SlotScanService]. Otherwise logs a
  * "skipped:<reason>" row. Always re-arms the next alarm.
  */
@@ -26,17 +26,22 @@ class SlotAlarmReceiver : BroadcastReceiver() {
 
     override fun onReceive(context: Context, intent: Intent) {
         val now = System.currentTimeMillis()
+        // Use the offsets this alarm was armed with (prefs only as a fallback).
+        val offsets = intent.getIntArrayExtra(AlarmScheduler.EXTRA_OFFSETS)
+            ?.sorted()?.takeIf { it.isNotEmpty() }
+            ?: App.instance.prefs.scanPattern.offsets
+        val firstOffsetMs = offsets.first() * 60_000L
         val slotStartMs = intent.getLongExtra(AlarmScheduler.EXTRA_SLOT_START_MS, -1L)
             .takeIf { it > 0 }
-            ?: (Math.round(now / 60_000.0) * 60_000L + 60_000L)
+            ?: (Math.round(now / 60_000.0) * 60_000L - firstOffsetMs)
 
         // Re-arm first: strictly after max(now, this alarm) so we never re-arm this same slot.
-        AlarmScheduler.ensureNextAlarm(context, maxOf(now, slotStartMs - 60_000L))
+        AlarmScheduler.ensureNextAlarm(context, maxOf(now, slotStartMs + firstOffsetMs))
 
         val reason = preflight(context)
         if (reason == null) {
             try {
-                context.startForegroundService(SlotScanService.slotIntent(context, slotStartMs))
+                context.startForegroundService(SlotScanService.slotIntent(context, slotStartMs, offsets))
                 Log.i(TAG, "slot alarm: started scan service for slot ${Instant.ofEpochMilli(slotStartMs)}")
                 return
             } catch (e: Exception) {

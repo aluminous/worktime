@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import us.alumino.worktime.schedule.ScanPattern
+import us.alumino.worktime.schedule.SlotSchedule
 
 /**
  * Plain SharedPreferences wrapper. Locations and their BSSIDs live in Room;
@@ -19,6 +21,8 @@ class Prefs(context: Context) {
         val enabled: Boolean,
         val aggressiveMode: Boolean,
         val targetCount: Int,
+        val scanHours: Set<Int>,
+        val scanPattern: ScanPattern,
     )
 
     private val sp: SharedPreferences =
@@ -60,7 +64,20 @@ class Prefs(context: Context) {
         sp.edit().remove(KEY_LEGACY_BSSIDS).remove(KEY_LEGACY_MIN_RSSI).apply()
     }
 
-    fun snapshot(): Snapshot = Snapshot(enabled, aggressiveMode, targetCount)
+    /** Hours (0-23) whose :00 and :30 slots are scanned; may be empty (nothing scheduled). */
+    var scanHours: Set<Int>
+        get() = sp.getStringSet(KEY_SCAN_HOURS, null)
+            ?.mapNotNull { it.toIntOrNull() }?.filter { it in 0..23 }?.toSet()
+            ?: SlotSchedule.DEFAULT_HOURS
+        set(value) = sp.edit()
+            .putStringSet(KEY_SCAN_HOURS, value.filter { it in 0..23 }.map { it.toString() }.toSet())
+            .apply()
+
+    var scanPattern: ScanPattern
+        get() = ScanPattern.fromKey(sp.getString(KEY_SCAN_PATTERN, null))
+        set(value) = sp.edit().putString(KEY_SCAN_PATTERN, value.key).apply()
+
+    fun snapshot(): Snapshot = Snapshot(enabled, aggressiveMode, targetCount, scanHours, scanPattern)
 
     /** Emits the current snapshot, then a new one after every preference change. */
     fun flow(): Flow<Snapshot> = callbackFlow {
@@ -80,5 +97,7 @@ class Prefs(context: Context) {
         const val KEY_AGGRESSIVE = "aggressive_mode"
         const val KEY_TARGET_COUNT = "target_count"
         const val KEY_LOCATIONS_SEEDED = "locations_seeded"
+        const val KEY_SCAN_HOURS = "scan_hours"
+        const val KEY_SCAN_PATTERN = "scan_pattern"
     }
 }
