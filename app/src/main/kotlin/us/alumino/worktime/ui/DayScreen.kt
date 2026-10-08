@@ -218,15 +218,17 @@ private fun SlotSection(g: SlotGroup, names: Names) {
             when {
                 rows.isEmpty() -> Text("no data", style = MaterialTheme.typography.bodyMedium, color = dim)
                 skipped -> Text("skipped", style = MaterialTheme.typography.bodyMedium, color = dim)
-                anyMatched -> Text(
-                    listOfNotNull(
-                        "✓",
-                        matchedNames.joinToString(", ").ifEmpty { null },
-                        bestRssi?.let { Format.dbm(it) },
-                    ).joinToString(" "),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
+                anyMatched -> {
+                    Text(
+                        listOfNotNull("✓", matchedNames.joinToString(", ").ifEmpty { null }).joinToString(" "),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    bestRssi?.let {
+                        Spacer(Modifier.width(6.dp))
+                        RssiReading(it, color = MaterialTheme.colorScheme.primary)
+                    }
+                }
                 else -> Text(
                     "✗",
                     style = MaterialTheme.typography.bodyMedium,
@@ -243,9 +245,9 @@ private fun SlotSection(g: SlotGroup, names: Names) {
 private fun ScanLine(em: EventWithMatches, names: Names) {
     val e = em.event
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
-    // Each match as "Work −50 dBm"; fall back to the event's RSSI if it has no match rows.
-    val matchParts = names.sorted(em.matches).map { Format.match(names.name(it.locationId), it.rssi) }
-        .ifEmpty { listOfNotNull(e.rssi?.let { Format.dbm(it) }) }
+    // Each match as "Work −50 dBm (same room)"; fall back to the event's RSSI if it has no match rows.
+    val matchParts = names.sorted(em.matches).map { Format.matchProximity(names.name(it.locationId), it.rssi) }
+        .ifEmpty { listOfNotNull(e.rssi?.let { "${Format.dbm(it)} (${Proximity.of(it).label})" }) }
     Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(
             Format.signed(e.offsetMin).padStart(2) + "  " + Format.hms(e.scannedAtMs),

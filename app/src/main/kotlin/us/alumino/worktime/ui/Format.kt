@@ -56,6 +56,12 @@ object Format {
     /** "−62 dBm" (typographic minus). */
     fun dbm(rssi: Int): String = "${signed(rssi, plus = false)} dBm"
 
+    /** "−62 dBm · nearby" (shown next to [SignalBars]). */
+    fun dbmProximity(rssi: Int): String = "${dbm(rssi)} · ${Proximity.of(rssi).label}"
+
+    /** "Work −50 dBm (same room)": text-only form for inline lists of matches. */
+    fun matchProximity(name: String, rssi: Int): String = "${match(name, rssi)} (${Proximity.of(rssi).label})"
+
     /** Signed integer with typographic minus: "−1", "0", "+1" (plus optional). */
     fun signed(n: Int, plus: Boolean = true): String = when {
         n < 0 -> "−${-n}"

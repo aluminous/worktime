@@ -4,9 +4,11 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
@@ -120,15 +122,19 @@ private fun EventRow(em: EventWithMatches, matchedNames: List<String>) {
                 fontFamily = FontFamily.Monospace,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            val tint = if (e.matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
             Text(
                 listOfNotNull(
                     if (e.matched) "✓" else "✗",
                     matchedNames.joinToString(", ").ifEmpty { null },
-                    e.rssi?.let { Format.dbm(it) },
                 ).joinToString(" "),
-                color = if (e.matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+                color = tint,
                 style = MaterialTheme.typography.bodyMedium,
             )
+            e.rssi?.let {
+                Spacer(Modifier.width(6.dp))
+                RssiReading(it, color = tint)
+            }
         }
         Text(
             "slot ${Format.hm(e.slotStartMs)} off ${Format.signed(e.offsetMin)} · ${e.source}",

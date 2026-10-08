@@ -346,6 +346,6 @@ private fun NetworkRow(
                 )
             }
         }
-        Text(Format.dbm(n.rssi), style = MaterialTheme.typography.bodyMedium)
+        RssiReading(n.rssi)
     }
 }
