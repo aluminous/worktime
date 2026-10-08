@@ -11,23 +11,19 @@ import android.provider.Settings
 import androidx.activity.compose.LocalActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.layout.Arrangement
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.material3.Button
-import androidx.compose.material3.Card
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import us.alumino.worktime.R
 
 data class PermissionState(
     val fineLocation: Boolean = false,
@@ -70,6 +66,7 @@ private fun safeStart(ctx: Context, intent: Intent, fallback: Intent? = null) {
 
 private data class PermRow(
     val ok: Boolean,
+    @DrawableRes val icon: Int,
     val title: String,
     val why: String,
     val required: Boolean,
@@ -77,12 +74,12 @@ private data class PermRow(
 )
 
 /**
- * Permission checklist. Collapses to a single line when everything is granted.
+ * Permission checklist as settings rows: a check when granted, else a Fix button.
  * [onChanged] is invoked after a runtime-permission dialog returns; Settings-based
  * fixes are picked up by the activity's onResume refresh.
  */
 @Composable
-fun PermissionsCard(state: PermissionState, onChanged: () -> Unit, modifier: Modifier = Modifier) {
+fun PermissionRows(state: PermissionState, onChanged: () -> Unit, modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val activity = LocalActivity.current
 
@@ -112,18 +109,9 @@ fun PermissionsCard(state: PermissionState, onChanged: () -> Unit, modifier: Mod
         }
     }
 
-    if (state.allOk) {
-        Text(
-            "✓ All permissions OK",
-            modifier = modifier.padding(horizontal = 4.dp),
-            style = MaterialTheme.typography.bodyMedium,
-        )
-        return
-    }
-
     val rows = listOf(
         PermRow(
-            state.fineLocation, "Precise location",
+            state.fineLocation, R.drawable.ic_my_location, "Precise location",
             "Android requires it to read Wi-Fi scan results.", true,
         ) {
             locationLauncher.launch(
@@ -134,23 +122,23 @@ fun PermissionsCard(state: PermissionState, onChanged: () -> Unit, modifier: Mod
             )
         },
         PermRow(
-            state.backgroundLocation, "Background location",
+            state.backgroundLocation, R.drawable.ic_location, "Background location",
             if (state.fineLocation) "Needed to scan from an alarm. Choose Location → Allow all the time."
             else "Grant precise location first, then choose Location → Allow all the time.",
             true,
         ) { safeStart(ctx, appDetailsIntent(ctx)) },
         PermRow(
-            state.locationServicesOn, "Location services",
+            state.locationServicesOn, R.drawable.ic_wifi, "Location services",
             "Wi-Fi scan results are empty while location is off.", true,
         ) {
             safeStart(ctx, Intent(Settings.ACTION_LOCATION_SOURCE_SETTINGS))
         },
         PermRow(
-            state.notifications, "Notifications",
+            state.notifications, R.drawable.ic_notifications, "Notifications",
             "Recommended: shows the scan-in-progress notification.", false,
         ) { notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS) },
         PermRow(
-            state.batteryExempt, "Battery optimization exemption",
+            state.batteryExempt, R.drawable.ic_battery, "Unrestricted battery",
             "Recommended: lets scans run while the phone is in Doze.", false,
         ) {
             safeStart(
@@ -164,44 +152,35 @@ fun PermissionsCard(state: PermissionState, onChanged: () -> Unit, modifier: Mod
         },
     )
 
-    Card(modifier = modifier.fillMaxWidth()) {
-        Column(
-            Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            Text("Permissions", style = MaterialTheme.typography.titleMedium)
-            for (row in rows) PermissionRow(row)
-        }
+    Column(modifier.fillMaxWidth()) {
+        for (row in rows) PermissionRow(row)
     }
 }
 
 @Composable
 private fun PermissionRow(row: PermRow) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(
-            if (row.ok) "✓" else "✗",
-            color = when {
-                row.ok -> MaterialTheme.colorScheme.primary
-                row.required -> MaterialTheme.colorScheme.error
-                else -> MaterialTheme.colorScheme.tertiary
-            },
-            style = MaterialTheme.typography.titleMedium,
-        )
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(
-                row.title + if (row.required) "" else " (recommended)",
-                style = MaterialTheme.typography.bodyLarge,
+    val missingRequired = !row.ok && row.required
+    ListItem(
+        headlineContent = { Text(row.title) },
+        supportingContent = { Text(row.why) },
+        leadingContent = {
+            AppIcon(
+                row.icon,
+                contentDescription = null,
+                tint = if (missingRequired) MaterialTheme.colorScheme.error
+                else MaterialTheme.colorScheme.onSurfaceVariant,
             )
-            Text(
-                row.why,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-        }
-        if (!row.ok) {
-            Spacer(Modifier.width(8.dp))
-            Button(onClick = row.fix) { Text("Fix") }
-        }
-    }
+        },
+        trailingContent = {
+            when {
+                row.ok -> AppIcon(
+                    R.drawable.ic_check_circle,
+                    contentDescription = "Granted",
+                    tint = MaterialTheme.colorScheme.primary,
+                )
+                row.required -> Button(onClick = row.fix) { Text("Fix") }
+                else -> OutlinedButton(onClick = row.fix) { Text("Fix") }
+            }
+        },
+    )
 }

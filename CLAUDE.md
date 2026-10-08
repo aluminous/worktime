@@ -40,7 +40,7 @@ Full checklist: "Verification" section of the plan. Quick pointers:
 - Alarm scheduled: `adb shell dumpsys alarm | grep -A3 worktime` (one
   RTC_WAKEUP at the next slot's first scan: hh:29 / hh:59 with the default
   −1/0/+1 pattern, hh:25 / hh:55 with −5/−1/0). Scan hours (default 8–22, Mon–Fri,
-  slots at :00 and :30) and the pattern are set on the main screen.
+  slots at :00 and :30) and the pattern are set in Settings (gear on the main screen).
 - Scan results seen by the OS: `adb shell cmd wifi list-scan-results`
   (hidden network shows an empty SSID).
 - Trigger a compressed slot run (debug build only):
@@ -50,7 +50,12 @@ Full checklist: "Verification" section of the plan. Quick pointers:
 
 ## Code conventions
 
-- Plain Kotlin: no DI, no navigation library, no DataStore. Singletons hang off
-  `App.instance` (`db`, `prefs`); log tag is the top-level `TAG` constant.
+- Plain Kotlin: no DI, no DataStore. Singletons hang off `App.instance`
+  (`db`, `prefs`); log tag is the top-level `TAG` constant.
+- Navigation is androidx `navigation-compose` 2.9.x with type-safe
+  `@Serializable` routes (in `MainActivity.kt`); 2.10+ needs compileSdk 37, so
+  stay on 2.9 while the SDK is pinned at 36.1.
+- Icons are hand-drawn vector drawables (`res/drawable/ic_*.xml`, 24dp, 2px
+  round strokes, black, tinted at use via `AppIcon`); no icon library.
 - Notification channel `App.CHANNEL_SCAN` ("slot_scan") is created in `App.onCreate`.
 - BSSIDs are stored and compared lowercase.

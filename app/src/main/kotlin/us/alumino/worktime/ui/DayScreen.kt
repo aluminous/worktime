@@ -12,9 +12,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
-import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -28,6 +28,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import us.alumino.worktime.App
+import us.alumino.worktime.R
 import us.alumino.worktime.data.EventWithMatches
 import us.alumino.worktime.data.LocationWithBssids
 import us.alumino.worktime.data.ScanEvent
@@ -120,11 +121,7 @@ fun DayScreen(localDate: String, onBack: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = { Text(Format.day(localDate)) },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Text("←", style = MaterialTheme.typography.titleLarge)
-                    }
-                },
+                navigationIcon = { BackButton(onBack) },
             )
         }
     ) { inner ->
@@ -149,10 +146,10 @@ fun DayScreen(localDate: String, onBack: () -> Unit) {
             if (rows == null) return@LazyColumn
             if (rows.isEmpty()) {
                 item(key = "empty") {
-                    Text(
-                        "No scan events for this day.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    EmptyState(
+                        R.drawable.ic_calendar,
+                        title = "No scans",
+                        body = "Nothing was recorded on this day yet.",
                     )
                 }
                 return@LazyColumn
@@ -161,6 +158,13 @@ fun DayScreen(localDate: String, onBack: () -> Unit) {
                 item(key = "header-none") { NoMatchCard() }
             } else {
                 items(stats, key = { "loc-${it.locationId}" }) { st -> LocationCard(st) }
+            }
+            item(key = "slots-header") {
+                Text(
+                    "Slots",
+                    Modifier.padding(top = 8.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                )
             }
             items(groups, key = { it.slotStartMs }) { g -> SlotSection(g, names) }
         }
@@ -181,16 +185,31 @@ private fun NoMatchCard() {
 
 @Composable
 private fun LocationCard(st: LocationStats) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Text(st.name, Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
-                Text(Format.duration(st.lastMs - st.firstMs), style = MaterialTheme.typography.titleSmall)
+    Card(
+        Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            Text(st.name, style = MaterialTheme.typography.labelLarge)
+            Text(Format.duration(st.lastMs - st.firstMs), style = MaterialTheme.typography.displaySmall)
+            Row(Modifier.fillMaxWidth().padding(top = 12.dp)) {
+                Stat("First match", Format.hm(st.firstMs), Modifier.weight(1f))
+                Stat("Last match", Format.hm(st.lastMs), Modifier.weight(1f))
+                Stat("Matched slots", st.matchedSlots.toString(), Modifier.weight(1f))
             }
-            Text("First match: ${Format.hm(st.firstMs)}", style = MaterialTheme.typography.bodyMedium)
-            Text("Last match: ${Format.hm(st.lastMs)}", style = MaterialTheme.typography.bodyMedium)
-            Text("Matched slots: ${st.matchedSlots}", style = MaterialTheme.typography.bodyMedium)
         }
+    }
+}
+
+@Composable
+private fun Stat(label: String, value: String, modifier: Modifier = Modifier) {
+    Column(modifier) {
+        Text(value, style = MaterialTheme.typography.titleMedium)
+        Text(
+            label,
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f),
+        )
     }
 }
 

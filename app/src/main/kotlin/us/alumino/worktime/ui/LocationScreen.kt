@@ -1,6 +1,5 @@
 package us.alumino.worktime.ui
 
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -8,19 +7,23 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -39,6 +42,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.input.ImeAction
@@ -49,6 +53,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import us.alumino.worktime.App
+import us.alumino.worktime.R
 import us.alumino.worktime.data.LocationWithBssids
 import us.alumino.worktime.scan.WifiScanner
 
@@ -73,11 +78,7 @@ fun LocationScreen(locationId: Long, permissions: PermissionState, onBack: () ->
         topBar = {
             TopAppBar(
                 title = { Text(current?.location?.name ?: "") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Text("←", style = MaterialTheme.typography.titleLarge)
-                    }
-                },
+                navigationIcon = { BackButton(onBack) },
             )
         }
     ) { inner ->
@@ -89,9 +90,7 @@ fun LocationScreen(locationId: Long, permissions: PermissionState, onBack: () ->
                     others = list.filter { it.location.id != locationId },
                     permissions = permissions,
                     contentPadding = PaddingValues(
-                        start = 16.dp,
-                        end = 16.dp,
-                        top = inner.calculateTopPadding() + 8.dp,
+                        top = inner.calculateTopPadding(),
                         bottom = inner.calculateBottomPadding() + 16.dp,
                     ),
                 )
@@ -170,44 +169,48 @@ private fun LocationEditor(
         }
     }
 
+    // Custom (non-ListItem) rows use the same 16dp gutter as ListItem.
+    val gutter = Modifier.padding(horizontal = 16.dp)
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
-        verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        item(key = "designated-header") {
-            Text("Designated", style = MaterialTheme.typography.titleMedium)
-        }
+        item(key = "designated-header") { SectionHeader("Access points") }
         if (designated.isEmpty()) {
             item(key = "designated-empty") {
                 Text(
-                    "None yet. Scan below or add one manually.",
+                    "None yet. Scan below or add a BSSID manually.",
+                    gutter.padding(bottom = 8.dp),
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
         } else {
             items(designated.sorted(), key = { "d-$it" }) { b ->
-                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        b,
-                        Modifier.weight(1f),
-                        fontFamily = FontFamily.Monospace,
-                        style = MaterialTheme.typography.bodyLarge,
-                    )
-                    IconButton(onClick = { setMember(b, false) }) {
-                        Text("✕", color = MaterialTheme.colorScheme.error)
-                    }
-                }
+                ListItem(
+                    headlineContent = { Text(b, fontFamily = FontFamily.Monospace) },
+                    leadingContent = {
+                        AppIcon(
+                            R.drawable.ic_wifi,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    },
+                    trailingContent = {
+                        IconButton(onClick = { setMember(b, false) }) {
+                            AppIcon(R.drawable.ic_close, contentDescription = "Remove $b")
+                        }
+                    },
+                )
             }
         }
         item(key = "manual") {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Row(gutter.fillMaxWidth().padding(top = 4.dp), verticalAlignment = Alignment.Top) {
                 OutlinedTextField(
                     value = manual,
                     onValueChange = { manual = it; manualError = null },
                     modifier = Modifier.weight(1f),
-                    label = { Text("BSSID") },
+                    label = { Text("Add BSSID") },
                     placeholder = { Text("aa:bb:cc:dd:ee:ff") },
                     singleLine = true,
                     isError = manualError != null,
@@ -220,67 +223,81 @@ private fun LocationEditor(
                     keyboardActions = KeyboardActions(onDone = { addManual() }),
                 )
                 Spacer(Modifier.width(8.dp))
-                Button(onClick = { addManual() }, enabled = manual.isNotBlank()) { Text("Add") }
+                FilledTonalButton(
+                    onClick = { addManual() },
+                    enabled = manual.isNotBlank(),
+                    modifier = Modifier.padding(top = 8.dp).height(56.dp),
+                ) { Text("Add") }
             }
         }
+        item(key = "rssi-header") { SectionHeader("Matching") }
         item(key = "rssi") {
-            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                Column(Modifier.weight(1f)) {
-                    Text("Minimum signal", style = MaterialTheme.typography.bodyLarge)
-                    Text(
-                        "A match requires RSSI ≥ this value",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+            ListItem(
+                headlineContent = { Text("Minimum signal") },
+                supportingContent = { Text("A match requires RSSI ≥ this value") },
+                trailingContent = {
+                    Switch(
+                        checked = rssiOn,
+                        onCheckedChange = { on ->
+                            rssiOn = on
+                            if (on) {
+                                val v = rssiValue ?: DEFAULT_MIN_RSSI
+                                rssiText = v.toString()
+                                setMin(v)
+                            } else {
+                                setMin(null)
+                            }
+                        },
                     )
-                }
+                },
+            )
+        }
+        if (rssiOn) {
+            item(key = "rssi-value") {
                 OutlinedTextField(
                     value = rssiText,
                     onValueChange = { text ->
                         rssiText = text
                         val v = parseRssi(text)
-                        if (rssiOn && v != null) setMin(v)
+                        if (v != null) setMin(v)
                     },
-                    modifier = Modifier.width(110.dp),
-                    enabled = rssiOn,
+                    modifier = gutter.width(160.dp),
+                    label = { Text("Threshold") },
                     singleLine = true,
-                    isError = rssiOn && rssiValue == null,
+                    isError = rssiValue == null,
                     suffix = { Text("dBm") },
                     keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
                 )
-                Spacer(Modifier.width(8.dp))
-                Switch(
-                    checked = rssiOn,
-                    onCheckedChange = { on ->
-                        rssiOn = on
-                        if (on) {
-                            val v = rssiValue ?: DEFAULT_MIN_RSSI
-                            rssiText = v.toString()
-                            setMin(v)
-                        } else {
-                            setMin(null)
-                        }
-                    },
-                )
             }
         }
-        item(key = "scan-divider") { HorizontalDivider(Modifier.padding(vertical = 4.dp)) }
+        item(key = "scan-header") { SectionHeader("Nearby networks") }
         item(key = "scan-controls") {
-            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(gutter.padding(bottom = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    Button(onClick = { startScan() }, enabled = !scanning) { Text("Scan") }
-                    Spacer(Modifier.width(12.dp))
+                    Button(
+                        onClick = { startScan() },
+                        enabled = !scanning,
+                        contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                    ) {
+                        AppIcon(R.drawable.ic_wifi, contentDescription = null, size = ButtonDefaults.IconSize)
+                        Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+                        Text("Scan")
+                    }
+                    Spacer(Modifier.width(16.dp))
                     if (scanning) {
-                        CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 3.dp)
+                        CircularProgressIndicator(Modifier.size(20.dp), strokeWidth = 2.dp)
                         Spacer(Modifier.width(8.dp))
                         Text("Scanning…", style = MaterialTheme.typography.bodyMedium)
                     } else {
-                        outcome?.let {
-                            Text(
-                                "source: ${it.source} · ${it.networks.size} networks",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                        }
+                        Text(
+                            outcome?.let {
+                                val n = it.networks.size
+                                (if (n == 1) "1 network" else "$n networks") + " · ${it.source}"
+                            }
+                                ?: "Tick the access points that mean you're here.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
                     }
                 }
                 if (!permissions.fineLocation) {
@@ -319,33 +336,26 @@ private fun NetworkRow(
     otherLocations: List<String>,
     onToggle: (Boolean) -> Unit,
 ) {
-    Row(
-        Modifier
-            .fillMaxWidth()
-            .clickable { onToggle(!checked) },
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Checkbox(checked = checked, onCheckedChange = onToggle)
-        Column(Modifier.weight(1f)) {
-            Text(n.bssid, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.bodyLarge)
-            if (n.ssid.isEmpty()) {
-                Text(
-                    "<hidden>",
-                    fontStyle = FontStyle.Italic,
-                    style = MaterialTheme.typography.bodySmall,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            } else {
-                Text(n.ssid, style = MaterialTheme.typography.bodySmall)
+    ListItem(
+        headlineContent = { Text(n.bssid, fontFamily = FontFamily.Monospace) },
+        supportingContent = {
+            Column {
+                if (n.ssid.isEmpty()) {
+                    Text("Hidden network", fontStyle = FontStyle.Italic)
+                } else {
+                    Text(n.ssid)
+                }
+                if (otherLocations.isNotEmpty()) {
+                    Text(
+                        "Also in " + otherLocations.joinToString(", "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.tertiary,
+                    )
+                }
             }
-            if (otherLocations.isNotEmpty()) {
-                Text(
-                    "in " + otherLocations.joinToString(", "),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.tertiary,
-                )
-            }
-        }
-        Text(Format.dbm(n.rssi), style = MaterialTheme.typography.bodyMedium)
-    }
+        },
+        leadingContent = { Checkbox(checked = checked, onCheckedChange = null) },
+        trailingContent = { Text(Format.dbm(n.rssi), style = MaterialTheme.typography.labelLarge) },
+        modifier = Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = onToggle),
+    )
 }

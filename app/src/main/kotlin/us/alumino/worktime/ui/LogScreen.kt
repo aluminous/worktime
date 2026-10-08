@@ -31,13 +31,15 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import us.alumino.worktime.App
+import us.alumino.worktime.R
 import us.alumino.worktime.data.EventWithMatches
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun LogScreen(onBack: () -> Unit) {
     val dao = App.instance.db.scanEventDao()
-    val events by remember { dao.recent(500) }.collectAsState(initial = emptyList())
+    val loaded by remember { dao.recent(500) }.collectAsState(initial = null)
+    val events = loaded.orEmpty()
     val locations by remember { App.instance.locations.locations() }.collectAsState(initial = emptyList())
     // id -> Location, for labelling matches by name in sort order.
     val byId = remember(locations) { locations.associate { it.location.id to it.location } }
@@ -48,14 +50,10 @@ fun LogScreen(onBack: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = { Text("Raw log") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Text("←", style = MaterialTheme.typography.titleLarge)
-                    }
-                },
+                navigationIcon = { BackButton(onBack) },
                 actions = {
-                    TextButton(onClick = { confirmClear = true }, enabled = events.isNotEmpty()) {
-                        Text("Clear")
+                    IconButton(onClick = { confirmClear = true }, enabled = events.isNotEmpty()) {
+                        AppIcon(R.drawable.ic_delete, contentDescription = "Clear log")
                     }
                 },
             )
@@ -71,12 +69,12 @@ fun LogScreen(onBack: () -> Unit) {
             ),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            if (events.isEmpty()) {
+            if (loaded?.isEmpty() == true) {
                 item(key = "empty") {
-                    Text(
-                        "No scan events.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    EmptyState(
+                        R.drawable.ic_list,
+                        title = "No scan events",
+                        body = "Every scan, scheduled or manual, is listed here.",
                     )
                 }
             }
