@@ -1,0 +1,54 @@
+# WorkTime
+
+Personal, sideloaded Android app (package `us.alumino.worktime`, debug build
+`us.alumino.worktime.debug`) that logs time at work by detecting the office's
+hidden Wi-Fi BSSIDs in short scan windows around each half hour. Design and
+work-package plan: `~/.claude/plans/in-a-new-directory-deep-pike.md`.
+
+## Toolchain
+
+- JDK: always export
+  `JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home`
+  (keg-only Homebrew JDK). `/usr/libexec/java_home` fails on this machine; do
+  not rely on it, and do not add a `jvmToolchain` block.
+- Gradle 9.5.0 (wrapper), AGP 9.3.1, compileSdk 36.1 (`release(36) { minorApiLevel = 1 }`;
+  only android-36.1 is installed — do not bump), minSdk 34, targetSdk 36.
+- AGP 9 has **built-in Kotlin** (2.2.10). Never apply
+  `org.jetbrains.kotlin.android`. Plugins: `com.android.application`,
+  `org.jetbrains.kotlin.plugin.compose` 2.2.10, `com.google.devtools.ksp`
+  2.2.10-2.0.2. Versions live in `gradle/libs.versions.toml`.
+- Compose BOM is pinned at 2026.05.01: Compose 1.12+ requires compileSdk 37.1.
+- `gradle.properties` sets `android.disallowKotlinSourceSets=false` because
+  KSP 2.2.10-2.0.2 adds its generated dirs through `kotlin.sourceSets`, which
+  built-in Kotlin rejects otherwise. Drop it if KSP moves to 2.3.x.
+- Sources live in `src/<set>/kotlin/` (AGP 9 picks these up with no config).
+  `local.properties` (`sdk.dir=/Users/austin/Library/Android/sdk`) is gitignored.
+
+## Commands
+
+```sh
+export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
+./gradlew assembleDebug                  # -> app/build/outputs/apk/debug/app-debug.apk
+./gradlew testDebugUnitTest              # JVM unit tests (SlotSchedule, Matcher)
+./gradlew installDebug                   # or: adb install -r app/build/outputs/apk/debug/app-debug.apk
+```
+
+## On-device checks (adb)
+
+Full checklist: "Verification" section of the plan. Quick pointers:
+
+- Alarm scheduled: `adb shell dumpsys alarm | grep -A3 worktime` (one
+  RTC_WAKEUP at the next hh:29 / hh:59 on weekdays).
+- Scan results seen by the OS: `adb shell cmd wifi list-scan-results`
+  (hidden network shows an empty SSID).
+- Trigger a compressed slot run (debug build only):
+  `adb shell am broadcast -n us.alumino.worktime.debug/us.alumino.worktime.debug.DebugTriggerReceiver`
+- Doze: `adb shell dumpsys deviceidle force-idle` … `adb shell dumpsys deviceidle unforce`.
+- Logs: `adb logcat -s WorkTime`.
+
+## Code conventions
+
+- Plain Kotlin: no DI, no navigation library, no DataStore. Singletons hang off
+  `App.instance` (`db`, `prefs`); log tag is the top-level `TAG` constant.
+- Notification channel `App.CHANNEL_SCAN` ("slot_scan") is created in `App.onCreate`.
+- BSSIDs are stored and compared lowercase.
