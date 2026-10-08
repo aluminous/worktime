@@ -7,6 +7,8 @@ import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.flow.conflate
 import kotlinx.coroutines.flow.distinctUntilChanged
+import us.alumino.worktime.schedule.ScanPattern
+import us.alumino.worktime.schedule.SlotSchedule
 
 /** Plain SharedPreferences wrapper. BSSIDs are always stored lowercase. */
 class Prefs(context: Context) {
@@ -16,6 +18,8 @@ class Prefs(context: Context) {
         val minRssi: Int?,
         val enabled: Boolean,
         val aggressiveMode: Boolean,
+        val scanHours: Set<Int>,
+        val scanPattern: ScanPattern,
     )
 
     private val sp: SharedPreferences =
@@ -45,7 +49,20 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_AGGRESSIVE, false)
         set(value) = sp.edit().putBoolean(KEY_AGGRESSIVE, value).apply()
 
-    fun snapshot(): Snapshot = Snapshot(bssids, minRssi, enabled, aggressiveMode)
+    /** Hours (0-23) whose :00 and :30 slots are scanned; may be empty (nothing scheduled). */
+    var scanHours: Set<Int>
+        get() = sp.getStringSet(KEY_SCAN_HOURS, null)
+            ?.mapNotNull { it.toIntOrNull() }?.filter { it in 0..23 }?.toSet()
+            ?: SlotSchedule.DEFAULT_HOURS
+        set(value) = sp.edit()
+            .putStringSet(KEY_SCAN_HOURS, value.filter { it in 0..23 }.map { it.toString() }.toSet())
+            .apply()
+
+    var scanPattern: ScanPattern
+        get() = ScanPattern.fromKey(sp.getString(KEY_SCAN_PATTERN, null))
+        set(value) = sp.edit().putString(KEY_SCAN_PATTERN, value.key).apply()
+
+    fun snapshot(): Snapshot = Snapshot(bssids, minRssi, enabled, aggressiveMode, scanHours, scanPattern)
 
     /** Emits the current snapshot, then a new one after every preference change. */
     fun flow(): Flow<Snapshot> = callbackFlow {
@@ -63,5 +80,7 @@ class Prefs(context: Context) {
         const val KEY_MIN_RSSI = "min_rssi"
         const val KEY_ENABLED = "enabled"
         const val KEY_AGGRESSIVE = "aggressive_mode"
+        const val KEY_SCAN_HOURS = "scan_hours"
+        const val KEY_SCAN_PATTERN = "scan_pattern"
     }
 }

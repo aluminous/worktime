@@ -18,10 +18,16 @@ import java.time.Instant
 import java.time.ZoneId
 import java.time.ZonedDateTime
 
-/** Keeps exactly one exact alarm armed for the next slot (at slot start - 1 min). */
+/**
+ * Keeps exactly one exact alarm armed for the next slot, at its first scan
+ * (slot start + min(offsets)). The alarm intent carries the slot start and the
+ * offsets it was armed with, so a firing alarm never has to re-derive them.
+ */
 object AlarmScheduler {
 
     const val EXTRA_SLOT_START_MS = "us.alumino.worktime.extra.SLOT_START_MS"
+    /** IntArray of scan offsets (minutes, ascending) the slot was armed with. */
+    const val EXTRA_OFFSETS = "us.alumino.worktime.extra.OFFSETS"
 
     private const val REQUEST_CODE = 1001
     private const val SHOW_REQUEST_CODE = 1002
@@ -44,18 +50,25 @@ object AlarmScheduler {
             cancel(app)
             return
         }
+        val offsets = prefs.scanPattern.offsets
         val zone = ZoneId.systemDefault()
         val from = ZonedDateTime.ofInstant(Instant.ofEpochMilli(afterMs), zone)
-        val alarm = SlotSchedule.nextAlarmTime(from)
+        val slotStart = SlotSchedule.nextSlotStart(from, prefs.scanHours, offsets)
+        if (slotStart == null) {
+            Log.i(TAG, "alarm: no scan hours selected; cancelling")
+            cancel(app)
+            return
+        }
+        val alarm = SlotSchedule.alarmTimeFor(slotStart, offsets)
         val alarmMs = alarm.toInstant().toEpochMilli()
-        val slotStartMs = SlotSchedule.slotStartFor(alarm).toInstant().toEpochMilli()
+        val slotStartMs = slotStart.toInstant().toEpochMilli()
 
         val am = app.getSystemService(AlarmManager::class.java)
         if (!am.canScheduleExactAlarms()) {
             // USE_EXACT_ALARM is auto-granted on 33+, so this should never happen.
             Log.w(TAG, "alarm: canScheduleExactAlarms() == false; trying anyway")
         }
-        val pi = alarmPendingIntent(app, slotStartMs)
+        val pi = alarmPendingIntent(app, slotStartMs, offsets)
         try {
             if (prefs.aggressiveMode) {
                 val show = PendingIntent.getActivity(
@@ -72,7 +85,7 @@ object AlarmScheduler {
             state(app).edit().putLong(KEY_NEXT_MS, alarmMs).apply()
             Log.i(
                 TAG,
-                "alarm: armed for $alarm (slot ${SlotSchedule.slotStartFor(alarm).toLocalTime()}" +
+                "alarm: armed for $alarm (slot ${slotStart.toLocalTime()}, offsets $offsets" +
                     ", ${if (prefs.aggressiveMode) "alarmClock" else "exactAllowWhileIdle"})",
             )
         } catch (e: SecurityException) {
@@ -96,7 +109,7 @@ object AlarmScheduler {
         state(app).edit().remove(KEY_NEXT_MS).apply()
     }
 
-    /** Epoch ms of the armed alarm (slot start - 1 min), or null if none is armed. */
+    /** Epoch ms of the armed alarm (the slot's first scan), or null if none is armed. */
     fun nextScheduled(ctx: Context): Long? {
         val app = ctx.applicationContext
         val sp = state(app)
@@ -125,11 +138,13 @@ object AlarmScheduler {
 
     private fun baseIntent(ctx: Context): Intent = Intent(ctx, SlotAlarmReceiver::class.java)
 
-    private fun alarmPendingIntent(ctx: Context, slotStartMs: Long): PendingIntent =
+    private fun alarmPendingIntent(ctx: Context, slotStartMs: Long, offsets: List<Int>): PendingIntent =
         PendingIntent.getBroadcast(
             ctx,
             REQUEST_CODE,
-            baseIntent(ctx).putExtra(EXTRA_SLOT_START_MS, slotStartMs),
+            baseIntent(ctx)
+                .putExtra(EXTRA_SLOT_START_MS, slotStartMs)
+                .putExtra(EXTRA_OFFSETS, offsets.toIntArray()),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
 

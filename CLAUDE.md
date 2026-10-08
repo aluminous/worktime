@@ -38,7 +38,9 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 Full checklist: "Verification" section of the plan. Quick pointers:
 
 - Alarm scheduled: `adb shell dumpsys alarm | grep -A3 worktime` (one
-  RTC_WAKEUP at the next hh:29 / hh:59 on weekdays).
+  RTC_WAKEUP at the next slot's first scan: hh:29 / hh:59 with the default
+  −1/0/+1 pattern, hh:25 / hh:55 with −5/−1/0). Scan hours (default 8–22, Mon–Fri,
+  slots at :00 and :30) and the pattern are set on the main screen.
 - Scan results seen by the OS: `adb shell cmd wifi list-scan-results`
   (hidden network shows an empty SSID).
 - Trigger a compressed slot run (debug build only):

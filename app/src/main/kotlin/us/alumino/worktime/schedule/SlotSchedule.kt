@@ -7,51 +7,65 @@ import java.time.ZoneId
 import java.time.ZonedDateTime
 
 /**
- * Pure slot math (no Android). Slots start at hh:00 and hh:30 from 08:00
- * through 22:00 inclusive, Monday-Friday (29 per day). Each slot's alarm fires
- * one minute before the slot start; the service then scans at [OFFSETS]
- * minutes relative to the slot start.
+ * Pure slot math (no Android). For each selected hour H (0-23) there are slots
+ * at H:00 and H:30, Monday-Friday (the weekday rule applies to the slot's date).
+ * The service scans at each of a [ScanPattern]'s offsets (minutes relative to
+ * the slot start); the slot's alarm fires at the first scan, slot start +
+ * min(offsets), which can fall on the previous day (00:00 slot, -5 min).
+ * Defaults: hours 8-22 (30 slots per day), offsets -1, 0, +1.
  */
 object SlotSchedule {
 
-    /** Scan offsets in minutes relative to the slot start. */
-    val OFFSETS: List<Int> = listOf(-1, 0, 1)
-
-    private const val FIRST_SLOT_MIN = 8 * 60
-    private const val LAST_SLOT_MIN = 22 * 60
-
-    /** Slot start times of a workday, ascending. */
-    val SLOT_TIMES: List<LocalTime> =
-        (FIRST_SLOT_MIN..LAST_SLOT_MIN step 30).map { LocalTime.of(it / 60, it % 60) }
-
-    /** Alarm times (slot start - 1 min) of a workday, ascending. */
-    val ALARM_TIMES: List<LocalTime> = SLOT_TIMES.map { it.minusMinutes(1) }
+    /** Default scan hours: slots 08:00 through 22:30. */
+    val DEFAULT_HOURS: Set<Int> = (8..22).toSet()
 
     fun isWorkday(date: LocalDate): Boolean =
         date.dayOfWeek != DayOfWeek.SATURDAY && date.dayOfWeek != DayOfWeek.SUNDAY
 
-    /** All alarm instants on [date] in [zone]; empty on weekends. DST-safe. */
-    fun alarmTimesOn(date: LocalDate, zone: ZoneId): List<ZonedDateTime> =
-        if (!isWorkday(date)) emptyList() else ALARM_TIMES.map { date.atTime(it).atZone(zone) }
+    /** Slot start times of a workday for [hours], ascending. Out-of-range hours are ignored. */
+    fun slotTimes(hours: Set<Int>): List<LocalTime> =
+        hours.filter { it in 0..23 }.sorted()
+            .flatMap { listOf(LocalTime.of(it, 0), LocalTime.of(it, 30)) }
 
-    /** Smallest alarm time strictly after [now], in [now]'s zone. */
-    fun nextAlarmTime(now: ZonedDateTime): ZonedDateTime {
-        var date = now.toLocalDate()
-        // A full week always contains a workday; 8 days covers any starting point.
-        repeat(8) {
-            for (candidate in alarmTimesOn(date, now.zone)) {
-                if (candidate.isAfter(now)) return candidate
-            }
-            date = date.plusDays(1)
-        }
-        error("no alarm time found after $now")
+    /**
+     * Slot start instants on [date] in [zone]; empty on weekends. DST-safe: a
+     * slot in a spring-forward gap shifts forward and is dropped if it then
+     * coincides with another slot.
+     */
+    fun slotStartsOn(date: LocalDate, zone: ZoneId, hours: Set<Int>): List<ZonedDateTime> =
+        if (!isWorkday(date)) emptyList()
+        else slotTimes(hours).map { date.atTime(it).atZone(zone) }.distinctBy { it.toInstant() }
+
+    /** Alarm (= first scan) for [slotStart]: slot start + min([offsets]) minutes. */
+    fun alarmTimeFor(slotStart: ZonedDateTime, offsets: List<Int>): ZonedDateTime =
+        slotStart.plusMinutes(offsets.min().toLong())
+
+    /** Inverse of [alarmTimeFor] for the same [offsets]. */
+    fun slotStartFor(alarm: ZonedDateTime, offsets: List<Int>): ZonedDateTime =
+        alarm.minusMinutes(offsets.min().toLong())
+
+    /**
+     * Start of the slot whose alarm is the smallest one strictly after [now],
+     * in [now]'s zone; null if [hours] selects no slots.
+     */
+    fun nextSlotStart(now: ZonedDateTime, hours: Set<Int>, offsets: List<Int>): ZonedDateTime? {
+        if (slotTimes(hours).isEmpty()) return null
+        // A slot's alarm may fall on the day before the slot (or after, for positive
+        // offsets), so look from yesterday; 9 more days always include a workday.
+        val today = now.toLocalDate()
+        return (-1L..8L)
+            .flatMap { slotStartsOn(today.plusDays(it), now.zone, hours) }
+            .filter { alarmTimeFor(it, offsets).isAfter(now) }
+            .minByOrNull { alarmTimeFor(it, offsets).toInstant() }
     }
 
-    fun slotStartFor(alarm: ZonedDateTime): ZonedDateTime = alarm.plusMinutes(1)
+    /** Smallest alarm time strictly after [now], or null if [hours] selects no slots. */
+    fun nextAlarmTime(now: ZonedDateTime, hours: Set<Int>, offsets: List<Int>): ZonedDateTime? =
+        nextSlotStart(now, hours, offsets)?.let { alarmTimeFor(it, offsets) }
 
-    /** True if [zdt] is exactly (to the second) a slot start on a workday. */
-    fun isSlotStart(zdt: ZonedDateTime): Boolean =
+    /** True if [zdt] is exactly (to the second) a slot start on a workday for [hours]. */
+    fun isSlotStart(zdt: ZonedDateTime, hours: Set<Int>): Boolean =
         isWorkday(zdt.toLocalDate()) &&
             zdt.toLocalTime().withNano(0) == zdt.toLocalTime() &&
-            zdt.toLocalTime() in SLOT_TIMES
+            zdt.toLocalTime() in slotTimes(hours)
 }

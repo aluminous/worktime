@@ -55,17 +55,22 @@ private fun dayStats(events: List<ScanEvent>): DayStats? {
 }
 
 /**
- * Groups [events] by slot and, on a workday, adds empty groups for scheduled
- * slots that already started (before [nowMs]) but have no rows at all.
+ * Groups [events] by slot and, on a workday, adds empty groups for slots of the
+ * currently selected [scanHours] that already started (before [nowMs]) but have
+ * no rows at all.
  */
-private fun slotGroups(localDate: String, events: List<ScanEvent>, nowMs: Long): List<SlotGroup> {
+private fun slotGroups(
+    localDate: String,
+    events: List<ScanEvent>,
+    nowMs: Long,
+    scanHours: Set<Int>,
+): List<SlotGroup> {
     val bySlot = events.groupBy { it.slotStartMs }
     val missing = runCatching { LocalDate.parse(localDate) }.getOrNull()
-        ?.takeIf { SlotSchedule.isWorkday(it) }
         ?.let { date ->
             val zone = ZoneId.systemDefault()
-            SlotSchedule.SLOT_TIMES
-                .map { date.atTime(it).atZone(zone).toInstant().toEpochMilli() }
+            SlotSchedule.slotStartsOn(date, zone, scanHours)
+                .map { it.toInstant().toEpochMilli() }
                 .filter { it < nowMs && it !in bySlot }
         }
         .orEmpty()
@@ -78,6 +83,8 @@ private fun slotGroups(localDate: String, events: List<ScanEvent>, nowMs: Long):
 fun DayScreen(localDate: String, onBack: () -> Unit) {
     val dao = App.instance.db.scanEventDao()
     val events by remember(localDate) { dao.eventsForDate(localDate) }.collectAsState(initial = null)
+    val prefs = App.instance.prefs
+    val snapshot by remember { prefs.flow() }.collectAsState(initial = prefs.snapshot())
 
     Scaffold(
         topBar = {
@@ -94,7 +101,9 @@ fun DayScreen(localDate: String, onBack: () -> Unit) {
         val rows = events
         // Re-evaluated whenever the events change (each new scan), which keeps "no data" gaps current.
         val nowMs = System.currentTimeMillis()
-        val groups = remember(rows) { rows?.let { slotGroups(localDate, it, nowMs) }.orEmpty() }
+        val groups = remember(rows, snapshot.scanHours) {
+            rows?.let { slotGroups(localDate, it, nowMs, snapshot.scanHours) }.orEmpty()
+        }
         val stats = remember(rows) { rows?.let { dayStats(it) } }
 
         LazyColumn(

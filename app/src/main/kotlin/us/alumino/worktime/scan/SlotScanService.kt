@@ -25,7 +25,6 @@ import us.alumino.worktime.App
 import us.alumino.worktime.TAG
 import us.alumino.worktime.data.ScanEvent
 import us.alumino.worktime.schedule.AlarmScheduler
-import us.alumino.worktime.schedule.SlotSchedule
 import java.time.Instant
 import java.time.ZoneId
 
@@ -72,17 +71,31 @@ class SlotScanService : Service() {
         }
         val now = System.currentTimeMillis()
         val run: suspend () -> Unit
+        // Epoch ms of the last scan of this run; sizes the wake lock.
+        val lastScanMs: Long
         when (action) {
             ACTION_SLOT -> {
                 val slotStart = intent?.getLongExtra(EXTRA_SLOT_START_MS, -1L)?.takeIf { it > 0 } ?: now
-                // Scans at slotStart + offset min (i.e. at -1, 0, +1 min).
-                run = { runLoop(slotStart, slotStart - 60_000L, 60_000L, "") }
+                val offsets = intent?.getIntArrayExtra(EXTRA_OFFSETS)?.sorted()?.takeIf { it.isNotEmpty() }
+                    ?: App.instance.prefs.scanPattern.offsets
+                // Scans at slotStart + offset min for each offset.
+                val scans = offsets.map { it to slotStart + it * 60_000L }
+                lastScanMs = scans.last().second
+                run = { runLoop(slotStart, scans, "") }
             }
-            // Same loop compressed: scans at now, now+30s, now+60s.
-            ACTION_RUN_NOW -> run = { runLoop(now, now, 30_000L, "runnow:") }
-            ACTION_TEST_SCAN -> run = {
-                connected.start()
-                scanAndRecord(now, 0, "test:")
+            // Same pattern compressed: scans at now, now+30s, ... (one per offset).
+            ACTION_RUN_NOW -> {
+                val scans = App.instance.prefs.scanPattern.offsets
+                    .mapIndexed { i, offset -> offset to now + i * RUN_NOW_STEP_MS }
+                lastScanMs = scans.last().second
+                run = { runLoop(now, scans, "runnow:") }
+            }
+            ACTION_TEST_SCAN -> {
+                lastScanMs = now
+                run = {
+                    connected.start()
+                    scanAndRecord(now, 0, "test:")
+                }
             }
             else -> {
                 Log.w(TAG, "service: unknown action $action")
@@ -91,7 +104,7 @@ class SlotScanService : Service() {
             }
         }
 
-        acquireWakeLock()
+        acquireWakeLock(maxOf(0L, lastScanMs - now) + WAKE_LOCK_MARGIN_MS)
         Log.i(TAG, "service: start $action")
         job = scope.launch {
             try {
@@ -107,11 +120,11 @@ class SlotScanService : Service() {
         return START_NOT_STICKY
     }
 
-    /** Scan i (offset SlotSchedule.OFFSETS[i]) happens at firstScanMs + i * stepMs. */
-    private suspend fun runLoop(slotStartMs: Long, firstScanMs: Long, stepMs: Long, prefix: String) {
+    /** [scans] = (offset min recorded, epoch ms to scan at), ascending by time. */
+    private suspend fun runLoop(slotStartMs: Long, scans: List<Pair<Int, Long>>, prefix: String) {
         connected.start()
-        SlotSchedule.OFFSETS.forEachIndexed { i, offset ->
-            val wait = firstScanMs + i * stepMs - System.currentTimeMillis()
+        scans.forEach { (offset, atMs) ->
+            val wait = atMs - System.currentTimeMillis()
             if (wait > 0) delay(wait)
             scanAndRecord(slotStartMs, offset, prefix)
         }
@@ -162,13 +175,13 @@ class SlotScanService : Service() {
         super.onDestroy()
     }
 
-    private fun acquireWakeLock() {
+    private fun acquireWakeLock(timeoutMs: Long) {
         if (wakeLock?.isHeld == true) return
         wakeLock = getSystemService(PowerManager::class.java)
             .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "WorkTime:slot")
             .apply {
                 setReferenceCounted(false)
-                acquire(WAKE_LOCK_TIMEOUT_MS)
+                acquire(timeoutMs)
             }
     }
 
@@ -190,17 +203,21 @@ class SlotScanService : Service() {
         const val ACTION_RUN_NOW = "us.alumino.worktime.action.RUN_NOW"
         const val ACTION_TEST_SCAN = "us.alumino.worktime.action.TEST_SCAN"
         const val EXTRA_SLOT_START_MS = AlarmScheduler.EXTRA_SLOT_START_MS
+        const val EXTRA_OFFSETS = AlarmScheduler.EXTRA_OFFSETS
 
         private const val NOTIF_ID = 42
-        private const val WAKE_LOCK_TIMEOUT_MS = 4 * 60_000L
+        /** Wake lock = time until the last scheduled scan + this (covers the last scan itself). */
+        private const val WAKE_LOCK_MARGIN_MS = 2 * 60_000L
+        private const val RUN_NOW_STEP_MS = 30_000L
 
-        fun slotIntent(ctx: Context, slotStartMs: Long): Intent =
+        fun slotIntent(ctx: Context, slotStartMs: Long, offsets: List<Int>): Intent =
             Intent(ctx, SlotScanService::class.java)
                 .setAction(ACTION_SLOT)
                 .putExtra(EXTRA_SLOT_START_MS, slotStartMs)
+                .putExtra(EXTRA_OFFSETS, offsets.toIntArray())
 
         /**
-         * Starts a compressed slot run (3 scans over 60 s). Returns false (and
+         * Starts a compressed slot run (one scan per pattern offset, 30 s apart). Returns false (and
          * starts nothing) if fine location is missing or location is off, or if the
          * system refuses the FGS start. Intended to be called from the foreground UI.
          */
