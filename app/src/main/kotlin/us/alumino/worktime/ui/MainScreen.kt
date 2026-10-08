@@ -1,5 +1,6 @@
 package us.alumino.worktime.ui
 
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
@@ -47,6 +48,7 @@ fun MainScreen(
     refreshKey: Int,
     onPermissionsChanged: () -> Unit,
     onNavigate: (Screen) -> Unit,
+    onOpenDay: (String) -> Unit,
 ) {
     val ctx = LocalContext.current
     val prefs = App.instance.prefs
@@ -120,7 +122,7 @@ fun MainScreen(
                     )
                 }
             } else {
-                items(days, key = { it.localDate }) { day -> DayRow(day) }
+                items(days, key = { it.localDate }) { day -> DayRow(day, onClick = { onOpenDay(day.localDate) }) }
             }
         }
     }
@@ -165,8 +167,8 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 }
 
 @Composable
-private fun DayRow(day: DaySummary) {
-    Column(Modifier.fillMaxWidth()) {
+private fun DayRow(day: DaySummary, onClick: () -> Unit) {
+    Column(Modifier.fillMaxWidth().clickable(onClick = onClick)) {
         Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
             Text(Format.day(day.localDate), Modifier.weight(1f), style = MaterialTheme.typography.titleSmall)
             Text(Format.duration(day.lastMs - day.firstMs), style = MaterialTheme.typography.titleSmall)

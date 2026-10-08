@@ -12,6 +12,7 @@ object Format {
     private val hmFmt = DateTimeFormatter.ofPattern("HH:mm", Locale.getDefault())
     private val nextFmt = DateTimeFormatter.ofPattern("EEE HH:mm", Locale.getDefault())
     private val logFmt = DateTimeFormatter.ofPattern("MMM d HH:mm:ss", Locale.getDefault())
+    private val hmsFmt = DateTimeFormatter.ofPattern("HH:mm:ss", Locale.getDefault())
 
     private fun zoned(ms: Long) = Instant.ofEpochMilli(ms).atZone(ZoneId.systemDefault())
 
@@ -21,6 +22,9 @@ object Format {
 
     /** "08:00" */
     fun hm(ms: Long): String = zoned(ms).format(hmFmt)
+
+    /** "12:29:03" */
+    fun hms(ms: Long): String = zoned(ms).format(hmsFmt)
 
     /** "Mon 12:29", or "none" when null. */
     fun next(ms: Long?): String = ms?.let { zoned(it).format(nextFmt) } ?: "none"

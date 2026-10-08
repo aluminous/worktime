@@ -9,6 +9,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -17,7 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.platform.LocalContext
 import us.alumino.worktime.schedule.AlarmScheduler
 
-enum class Screen { MAIN, PICKER, LOG }
+enum class Screen { MAIN, PICKER, LOG, DAY }
 
 class MainActivity : ComponentActivity() {
 
@@ -36,6 +37,8 @@ class MainActivity : ComponentActivity() {
             else dynamicLightColorScheme(ctx)
             MaterialTheme(colorScheme = colors) {
                 var screen by rememberSaveable { mutableStateOf(Screen.MAIN) }
+                // localDate ("yyyy-MM-dd") shown by Screen.DAY.
+                var selectedDate by rememberSaveable { mutableStateOf<String?>(null) }
                 BackHandler(enabled = screen != Screen.MAIN) { screen = Screen.MAIN }
                 when (screen) {
                     Screen.MAIN -> MainScreen(
@@ -43,12 +46,24 @@ class MainActivity : ComponentActivity() {
                         refreshKey = resumeTick,
                         onPermissionsChanged = { refreshPermissions() },
                         onNavigate = { screen = it },
+                        onOpenDay = {
+                            selectedDate = it
+                            screen = Screen.DAY
+                        },
                     )
                     Screen.PICKER -> PickerScreen(
                         permissions = permissions,
                         onBack = { screen = Screen.MAIN },
                     )
                     Screen.LOG -> LogScreen(onBack = { screen = Screen.MAIN })
+                    Screen.DAY -> {
+                        val date = selectedDate
+                        if (date == null) {
+                            LaunchedEffect(Unit) { screen = Screen.MAIN }
+                        } else {
+                            DayScreen(localDate = date, onBack = { screen = Screen.MAIN })
+                        }
+                    }
                 }
             }
         }

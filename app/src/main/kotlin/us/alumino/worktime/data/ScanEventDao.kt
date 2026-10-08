@@ -26,6 +26,15 @@ interface ScanEventDao {
     @Query("SELECT * FROM scan_event ORDER BY scannedAtMs DESC LIMIT :limit")
     fun recent(limit: Int): Flow<List<ScanEvent>>
 
+    @Query(
+        """
+        SELECT * FROM scan_event
+        WHERE localDate = :localDate
+        ORDER BY slotStartMs ASC, offsetMin ASC, scannedAtMs ASC
+        """
+    )
+    fun eventsForDate(localDate: String): Flow<List<ScanEvent>>
+
     @Query("DELETE FROM scan_event")
     suspend fun deleteAll()
 }
