@@ -1,0 +1,374 @@
+package us.alumino.worktime.ui
+
+import android.util.Log
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.ListItem
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import us.alumino.worktime.App
+import us.alumino.worktime.R
+import us.alumino.worktime.TAG
+import us.alumino.worktime.data.LocationWithBssids
+import us.alumino.worktime.data.Sightings
+import us.alumino.worktime.map.CoGraph
+import us.alumino.worktime.map.Cooccurrence
+import us.alumino.worktime.map.Layout
+import us.alumino.worktime.map.LayoutStore
+import us.alumino.worktime.map.MapLayout
+import us.alumino.worktime.map.Node
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+
+private class MapData(val graph: CoGraph, val layout: MapLayout)
+
+/** SSID, or the last 5 hex chars of the BSSID for hidden networks. */
+private fun Node.label(): String = ssid.ifEmpty { bssid.takeLast(5) }
+
+/** Zoom (relative to fit-to-screen) at which node labels appear. */
+private const val LABEL_ZOOM = 2f
+
+/**
+ * Experimental map of every BSSID in the sightings window: access points heard
+ * together are drawn close, groups never heard together are drawn apart.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MapScreen(onBack: () -> Unit) {
+    val ctx = LocalContext.current
+    val store = remember { LayoutStore(ctx) }
+    val locations by remember { App.instance.locations.locations() }.collectAsState(initial = emptyList())
+
+    // Bumped by "Recompute"; each value runs the pipeline once.
+    var generation by remember { mutableIntStateOf(0) }
+    var data by remember { mutableStateOf<MapData?>(null) }
+    var loading by remember { mutableStateOf(true) }
+    var failed by remember { mutableStateOf(false) }
+    var selected by remember { mutableStateOf<Int?>(null) }
+
+    LaunchedEffect(generation) {
+        loading = true
+        try {
+            val rows = App.instance.db.sightingDao().sightingsSince(Sightings.windowStartMs())
+            // O(k²) pairs per scan and O(n²) per layout iteration: keep it off the main thread.
+            data = withContext(Dispatchers.Default) {
+                val graph = Cooccurrence.build(rows)
+                val layout = Layout.compute(graph, store.load())
+                store.save(graph, layout)
+                MapData(graph, layout)
+            }
+            failed = false
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Log.e(TAG, "map: computation failed", e)
+            failed = true
+        }
+        loading = false
+    }
+
+    val palette = locationPalette()
+    // First (by sortOrder) location that designates each BSSID.
+    val locationOf = remember(locations) {
+        buildMap<String, Int> {
+            locations.forEachIndexed { i, l -> l.bssids.forEach { putIfAbsent(it.bssid, i) } }
+        }
+    }
+    val other = MaterialTheme.colorScheme.outline
+    val colorOf = { bssid: String -> locationOf[bssid]?.let { palette[it % palette.size] } ?: other }
+
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("BSSID map") },
+                navigationIcon = { BackButton(onBack) },
+                actions = {
+                    TextButton(
+                        enabled = !loading,
+                        onClick = {
+                            store.clear()
+                            selected = null
+                            generation++
+                        },
+                    ) { Text("Recompute") }
+                },
+            )
+        },
+    ) { inner ->
+        Column(Modifier.fillMaxSize().padding(inner)) {
+            val d = data
+            when {
+                d == null && loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    CircularProgressIndicator()
+                }
+                d == null -> EmptyState(
+                    R.drawable.ic_warning,
+                    title = "Couldn't build the map",
+                    body = "See the WorkTime log for details.",
+                )
+                d.graph.nodes.isEmpty() -> EmptyState(
+                    R.drawable.ic_map,
+                    title = "No sightings yet",
+                    body = "The map is built from the networks that scheduled scans saw in the last " +
+                        "${Sightings.WINDOW_DAYS} days. A network needs to show up in two scans.",
+                )
+                else -> {
+                    Summary(d, loading)
+                    Legend(locations, palette, other)
+                    MapCanvas(
+                        d,
+                        colorOf = colorOf,
+                        selected = selected,
+                        onSelect = { selected = it },
+                        modifier = Modifier.fillMaxWidth().weight(1f),
+                    )
+                }
+            }
+        }
+    }
+
+    val d = data
+    val node = selected
+    if (d != null && node != null && node < d.graph.nodes.size) {
+        ModalBottomSheet(onDismissRequest = { selected = null }) {
+            NodeSheet(d.graph, node, locations)
+        }
+    }
+}
+
+/** Location colours by sortOrder index; theme roles so they follow dynamic colour. */
+@Composable
+private fun locationPalette(): List<Color> = with(MaterialTheme.colorScheme) {
+    listOf(primary, tertiary, secondary, error, inversePrimary)
+}
+
+@Composable
+private fun Summary(d: MapData, loading: Boolean) {
+    val g = d.graph
+    val groups = g.components.count { it.size > 1 }
+    Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
+        Text(
+            "${g.scanCount} scans · ${Format.bssids(g.nodes.size)} · " +
+                if (groups == 1) "1 group" else "$groups groups",
+            style = MaterialTheme.typography.bodyMedium,
+        )
+        Text(
+            "stress %.3f · %d iterations".format(d.layout.stress, d.layout.iterations),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+    }
+    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+}
+
+@Composable
+private fun Legend(locations: List<LocationWithBssids>, palette: List<Color>, other: Color) {
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .horizontalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+        horizontalArrangement = Arrangement.spacedBy(16.dp),
+    ) {
+        locations.forEachIndexed { i, l -> LegendItem(palette[i % palette.size], l.location.name) }
+        LegendItem(other, "other")
+    }
+}
+
+@Composable
+private fun LegendItem(color: Color, label: String) {
+    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        Box(Modifier.size(10.dp).background(color, CircleShape))
+        Text(label, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+/**
+ * Pan/zoom canvas in world metres. Positions are transformed by hand rather than via
+ * graphicsLayer so node radii, strokes and labels keep their dp size at any zoom.
+ */
+@Composable
+private fun MapCanvas(
+    d: MapData,
+    colorOf: (String) -> Color,
+    selected: Int?,
+    onSelect: (Int) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val g = d.graph
+    val l = d.layout
+    var size by remember { mutableStateOf(IntSize.Zero) }
+    // screen = offset + world * scale (px per metre).
+    var scale by remember { mutableFloatStateOf(0f) }
+    var fitScale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+
+    LaunchedEffect(d, size) {
+        if (size == IntSize.Zero || g.nodes.isEmpty()) return@LaunchedEffect
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (i in g.nodes.indices) {
+            minX = min(minX, l.x(i)); maxX = max(maxX, l.x(i))
+            minY = min(minY, l.y(i)); maxY = max(maxY, l.y(i))
+        }
+        val w = max(maxX - minX, 10f)
+        val h = max(maxY - minY, 10f)
+        val s = 0.85f * min(size.width / w, size.height / h)
+        fitScale = s
+        scale = s
+        offset = Offset(
+            size.width / 2f - (minX + maxX) / 2f * s,
+            size.height / 2f - (minY + maxY) / 2f * s,
+        )
+    }
+
+    val maxScans = remember(g) { g.nodes.maxOfOrNull { it.scans } ?: 1 }
+    val edgeColor = MaterialTheme.colorScheme.onSurfaceVariant
+    val ringColor = MaterialTheme.colorScheme.onSurface
+    val labelStyle = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurface)
+    val measurer = rememberTextMeasurer()
+
+    Canvas(
+        modifier
+            .onSizeChanged { size = it }
+            .pointerInput(d) {
+                detectTransformGestures { centroid, pan, zoom, _ ->
+                    val next = (scale * zoom).coerceIn(fitScale * 0.5f, fitScale * 50f)
+                    val z = next / scale
+                    offset = centroid - (centroid - offset) * z + pan
+                    scale = next
+                }
+            }
+            .pointerInput(d) {
+                detectTapGestures { pos ->
+                    val limit = 24.dp.toPx()
+                    var best = -1
+                    var bestDist = limit
+                    for (i in g.nodes.indices) {
+                        val p = Offset(offset.x + l.x(i) * scale, offset.y + l.y(i) * scale)
+                        val dist = (p - pos).getDistance()
+                        if (dist <= bestDist) {
+                            best = i
+                            bestDist = dist
+                        }
+                    }
+                    if (best >= 0) onSelect(best)
+                }
+            },
+    ) {
+        if (scale == 0f) return@Canvas
+        fun at(i: Int) = Offset(offset.x + l.x(i) * scale, offset.y + l.y(i) * scale)
+        val stroke = 1.dp.toPx()
+        for (e in g.edges) {
+            drawLine(
+                edgeColor.copy(alpha = (0.15f + 0.6f * e.weight.toFloat()).coerceAtMost(1f)),
+                at(e.a),
+                at(e.b),
+                strokeWidth = stroke,
+            )
+        }
+        val showLabels = scale / fitScale >= LABEL_ZOOM
+        val scansLog = ln(max(maxScans, 2).toFloat())
+        for ((i, node) in g.nodes.withIndex()) {
+            val c = at(i)
+            val radius = (4f + 6f * ln(node.scans.toFloat()) / scansLog).coerceIn(4f, 10f).dp.toPx()
+            if (c.x < -radius || c.y < -radius || c.x > size.width + radius || c.y > size.height + radius) continue
+            drawCircle(colorOf(node.bssid), radius, c)
+            if (i == selected) drawCircle(ringColor, radius + 3.dp.toPx(), c, style = Stroke(2.dp.toPx()))
+            if (showLabels) {
+                val text = measurer.measure(node.label(), labelStyle)
+                drawText(text, topLeft = Offset(c.x + radius + 3.dp.toPx(), c.y - text.size.height / 2f))
+            }
+        }
+    }
+}
+
+@Composable
+private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>) {
+    val node = g.nodes[i]
+    val names = locations.filter { l -> l.bssids.any { it.bssid == node.bssid } }.map { it.location.name }
+    val neighbours = remember(g, i) {
+        g.edges.filter { it.a == i || it.b == i }.sortedBy { it.distance }
+    }
+    LazyColumn(Modifier.fillMaxWidth()) {
+        item(key = "head") {
+            Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Text(node.ssid.ifEmpty { "Hidden network" }, style = MaterialTheme.typography.titleLarge)
+                Text(node.bssid, style = MaterialTheme.typography.bodyMedium)
+                Text(
+                    "Seen in ${node.scans} scans · best ${Format.dbmProximity(node.bestRssi)}",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    if (names.isEmpty()) "Not designated for a location" else "Designated for " + names.joinToString(", "),
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+        item(key = "nb-header") {
+            SectionHeader(if (neighbours.isEmpty()) "No neighbours" else "Neighbours (${neighbours.size})")
+        }
+        items(neighbours, key = { "${it.a}-${it.b}" }) { e ->
+            val other = g.nodes[if (e.a == i) e.b else e.a]
+            ListItem(
+                headlineContent = { Text(other.ssid.ifEmpty { "Hidden network" }) },
+                supportingContent = {
+                    Text("${other.bssid} · %.0f m · ${e.count} together".format(e.distance))
+                },
+            )
+        }
+        item(key = "end") { HorizontalDivider(Modifier.padding(top = 8.dp, bottom = 24.dp)) }
+    }
+}

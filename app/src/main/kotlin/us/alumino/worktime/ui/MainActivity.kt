@@ -29,6 +29,7 @@ import us.alumino.worktime.schedule.AlarmScheduler
 @Serializable object LocationsRoute
 @Serializable data class LocationRoute(val locationId: Long)
 @Serializable object LogRoute
+@Serializable object MapRoute
 /** [localDate] is "yyyy-MM-dd". */
 @Serializable data class DayRoute(val localDate: String)
 
@@ -80,6 +81,7 @@ class MainActivity : ComponentActivity() {
                             onPermissionsChanged = { refreshPermissions() },
                             onOpenLocations = { nav.navigateFrom(entry, LocationsRoute) },
                             onOpenLog = { nav.navigateFrom(entry, LogRoute) },
+                            onOpenMap = { nav.navigateFrom(entry, MapRoute) },
                             onBack = { nav.popFrom(entry) },
                         )
                     }
@@ -98,6 +100,9 @@ class MainActivity : ComponentActivity() {
                     }
                     composable<LogRoute> { entry ->
                         LogScreen(onBack = { nav.popFrom(entry) })
+                    }
+                    composable<MapRoute> { entry ->
+                        MapScreen(onBack = { nav.popFrom(entry) })
                     }
                     composable<DayRoute> { entry ->
                         DayScreen(
