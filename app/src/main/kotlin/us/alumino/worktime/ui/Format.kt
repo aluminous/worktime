@@ -52,13 +52,17 @@ object Format {
     /** "Oct 8 12:29:03" */
     fun logTime(ms: Long): String = zoned(ms).format(logFmt)
 
-    /** "9h 30m", "45m", or "—" when the span is zero/negative. */
+    /** "9h 30m", "8h", "45m", or "—" when the span is zero/negative. */
     fun duration(ms: Long): String {
         if (ms <= 0) return "—"
         val totalMin = ms / 60_000
         val h = totalMin / 60
         val m = totalMin % 60
-        return if (h == 0L) "${m}m" else "${h}h ${m}m"
+        return when {
+            h == 0L -> "${m}m"
+            m == 0L -> "${h}h"
+            else -> "${h}h ${m}m"
+        }
     }
 
     /** "8h 10m", or "9h 30m (+ 1h break)" once a break is deducted (see [WorkHours.breakMs]). */
