@@ -40,6 +40,7 @@ interface ScanEventDao {
     @Query(
         """
         SELECT e.localDate AS localDate, l.id AS locationId, l.name AS name,
+               l.color AS color, l.icon AS icon,
                MIN(e.scannedAtMs) AS firstMs, MAX(e.scannedAtMs) AS lastMs,
                MIN(e.slotStartMs + e.offsetMin * 60000) AS firstNominalMs,
                MAX(e.slotStartMs + e.offsetMin * 60000) AS lastNominalMs,

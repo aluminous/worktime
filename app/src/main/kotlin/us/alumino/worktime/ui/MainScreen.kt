@@ -243,16 +243,9 @@ private fun TodayCard(
                     Format.worked(first.spanMs()),
                     style = MaterialTheme.typography.displaySmall,
                 )
-                Text(
-                    "${first.name} · ${first.workRange()}",
-                    style = MaterialTheme.typography.bodyMedium,
-                )
+                ChipLine(first, first.workRange())
                 for (l in lines.drop(1)) {
-                    Text(
-                        "${l.name} · ${Format.worked(l.spanMs())} · ${l.workRange()}",
-                        Modifier.padding(top = 2.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    ChipLine(l, "${Format.worked(l.spanMs())} · ${l.workRange()}", Modifier.padding(top = 4.dp))
                 }
             }
             HorizontalDivider(
@@ -287,6 +280,16 @@ private fun TodayCard(
     }
 }
 
+/** Location chip followed by [text], e.g. "(●Work) 09:30 – 19:00". */
+@Composable
+private fun ChipLine(l: DayLocationSummary, text: String, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        LocationChip(l.name, l.color, l.icon)
+        Spacer(Modifier.width(8.dp))
+        Text(text, style = MaterialTheme.typography.bodyMedium)
+    }
+}
+
 @Composable
 private fun StatusLine(@DrawableRes icon: Int, text: String, color: Color, modifier: Modifier = Modifier) {
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
@@ -304,8 +307,8 @@ private fun DayCard(localDate: String, lines: List<DayLocationSummary>, onClick:
             Text(Format.day(localDate), style = MaterialTheme.typography.titleMedium)
             for (l in lines) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Column(Modifier.weight(1f)) {
-                        Text(l.name, style = MaterialTheme.typography.bodyLarge)
+                    Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        LocationChip(l.name, l.color, l.icon)
                         Text(
                             l.workRange(),
                             style = MaterialTheme.typography.bodySmall,

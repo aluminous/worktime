@@ -38,11 +38,14 @@ data class EventWithMatches(
  * the scans ran; [firstNominalMs] / [lastNominalMs] are the minutes they were
  * scheduled for (input to [us.alumino.worktime.schedule.WorkHours]);
  * [slotCount] = number of distinct slots with a match for that location.
+ * [color] / [icon] are the location's chip style.
  */
 data class DayLocationSummary(
     val localDate: String,
     val locationId: Long,
     val name: String,
+    val color: Int,
+    val icon: String,
     val firstMs: Long,
     val lastMs: Long,
     val firstNominalMs: Long,

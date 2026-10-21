@@ -29,7 +29,7 @@ work-package plan: `~/.claude/plans/in-a-new-directory-deep-pike.md`.
 ```sh
 export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 ./gradlew assembleDebug                  # -> app/build/outputs/apk/debug/app-debug.apk
-./gradlew testDebugUnitTest              # JVM unit tests (SlotSchedule, Matcher)
+./gradlew testDebugUnitTest              # JVM unit tests (SlotSchedule, Matcher, map, LocationStyle)
 ./gradlew installDebug                   # or: adb install -r app/build/outputs/apk/debug/app-debug.apk
 ```
 
@@ -60,3 +60,10 @@ Full checklist: "Verification" section of the plan. Quick pointers:
 - Notification channel `App.CHANNEL_SCAN` ("slot_scan") is created in `App.onCreate`.
 - BSSIDs are stored and compared lowercase.
 - `bssid_sighting` keeps every network seen by service scans for `Sightings.WINDOW_DAYS`.
+- Locations are shown as `LocationChip` / `LocationDot` (colour + icon from
+  `ui/LocationStyle`). Location icons are monotone Unicode symbols, never
+  emoji (`Emoji=Yes` glyphs render in colour); check new ones on the emulator.
+- Emulator screenshots on the Pixel 9 Pro Fold AVD need a display id
+  (`adb exec-out screencap -d <id> -p`, ids from `adb shell dumpsys SurfaceFlinger --display-id`);
+  without it a warning line is prepended to the PNG. `docs/screenshots/` uses the
+  outer display (`adb shell cmd device_state state 0` folds it).

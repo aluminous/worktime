@@ -9,6 +9,7 @@ import us.alumino.worktime.Prefs
 import us.alumino.worktime.TAG
 import us.alumino.worktime.scan.Matcher
 import us.alumino.worktime.schedule.AlarmScheduler
+import us.alumino.worktime.ui.LocationStyle
 
 /**
  * Named locations and their BSSIDs. Every mutation refreshes [Prefs.targetCount]
@@ -36,9 +37,17 @@ class LocationRepository(
         }
     }
 
-    /** Adds a location at the end of the list; returns its id. */
+    /** Adds a location at the end of the list, with a random unused palette colour; returns its id. */
     suspend fun add(name: String): Long = mutate {
-        dao.insert(Location(name = name.trim(), minRssi = null, sortOrder = dao.nextSortOrder()))
+        dao.insert(
+            Location(
+                name = name.trim(),
+                minRssi = null,
+                sortOrder = dao.nextSortOrder(),
+                color = LocationStyle.randomColor(dao.colors()),
+                icon = LocationStyle.DEFAULT_ICON,
+            )
+        )
     }
 
     suspend fun rename(id: Long, name: String) = mutate { dao.rename(id, name.trim()) }
@@ -63,10 +72,18 @@ class LocationRepository(
     /** Minimum RSSI (dBm) for this location; null = no threshold. */
     suspend fun setMinRssi(id: Long, minRssi: Int?) = mutate { dao.setMinRssi(id, minRssi) }
 
+    /** Chip colour (ARGB, from [LocationStyle.PALETTE]). Cosmetic: no alarm refresh. */
+    suspend fun setColor(id: Long, argb: Int) = style { dao.setColor(id, argb) }
+
+    /** Chip icon (one symbol from [LocationStyle.ICONS]). */
+    suspend fun setIcon(id: Long, symbol: String) = style { dao.setIcon(id, symbol) }
+
     /**
      * One-time v1 -> v2 seeding (idempotent; called from App.onCreate). If no
      * location exists yet, creates "Work" from the legacy BSSID set and threshold,
      * attributes every matched v1 event to it, then drops the legacy prefs.
+     * Also styles locations that have no colour / icon yet (v3 -> v4 migration,
+     * or the seeded "Work").
      */
     suspend fun ensureSeeded() {
         if (seeded) return
@@ -86,7 +103,29 @@ class LocationRepository(
             refreshLocked()
             prefs.clearLegacy()
         }
+        styleMissingLocked()
         seeded = true
+    }
+
+    /** Random palette colour (unused ones first) and the default icon where missing. */
+    private suspend fun styleMissingLocked() {
+        val missing = dao.unstyled()
+        if (missing.isEmpty()) return
+        val used = dao.colors().toMutableList()
+        for (l in missing) {
+            if (l.color == 0) {
+                val c = LocationStyle.randomColor(used)
+                dao.setColor(l.id, c)
+                used += c
+            }
+            if (l.icon.isEmpty()) dao.setIcon(l.id, LocationStyle.DEFAULT_ICON)
+        }
+        Log.i(TAG, "locations: styled ${missing.size} location(s)")
+    }
+
+    private suspend fun <T> style(block: suspend () -> T): T = mutex.withLock {
+        seedLocked()
+        block()
     }
 
     private suspend fun <T> mutate(block: suspend () -> T): T = mutex.withLock {
