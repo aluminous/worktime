@@ -78,6 +78,9 @@ class LocationRepository(
     /** Chip icon (one symbol from [LocationStyle.ICONS]). */
     suspend fun setIcon(id: Long, symbol: String) = style { dao.setIcon(id, symbol) }
 
+    /** Whether hours here count (Today, History, day cards). Matching is unaffected: no alarm refresh. */
+    suspend fun setTracked(id: Long, tracked: Boolean) = style { dao.setTracked(id, tracked) }
+
     /**
      * One-time v1 -> v2 seeding (idempotent; called from App.onCreate). If no
      * location exists yet, creates "Work" from the legacy BSSID set and threshold,

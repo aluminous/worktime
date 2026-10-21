@@ -169,6 +169,10 @@ private fun LocationEditor(
         scope.launch { writeLock.withLock { repo.setIcon(id, symbol) } }
     }
 
+    fun setTracked(on: Boolean) {
+        scope.launch { writeLock.withLock { repo.setTracked(id, on) } }
+    }
+
     fun addManual() {
         val b = manual.trim().lowercase()
         if (BSSID_RE.matches(b)) {
@@ -274,6 +278,20 @@ private fun LocationEditor(
             }
         }
         item(key = "rssi-header") { SectionHeader("Matching") }
+        item(key = "tracked") {
+            val tracked = current.location.tracked
+            ListItem(
+                headlineContent = { Text("Track time") },
+                supportingContent = {
+                    Text(
+                        if (tracked) "Hours here count toward the day"
+                        else "Shown in scans and on the map, but no hours"
+                    )
+                },
+                trailingContent = { Switch(checked = tracked, onCheckedChange = null) },
+                modifier = Modifier.toggleable(tracked, role = Role.Switch, onValueChange = ::setTracked),
+            )
+        }
         item(key = "rssi") {
             ListItem(
                 headlineContent = { Text("Minimum signal") },

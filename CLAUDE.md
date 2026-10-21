@@ -63,6 +63,9 @@ Full checklist: "Verification" section of the plan. Quick pointers:
 - Locations are shown as `LocationChip` / `LocationDot` (colour + icon from
   `ui/LocationStyle`). Location icons are monotone Unicode symbols, never
   emoji (`Emoji=Yes` glyphs render in colour); check new ones on the emulator.
+- `Location.tracked` ("Track time" in the editor): untracked locations still match
+  and show in the day's slots, the log and the map, but not in Today, History
+  (`ScanEventDao.daySummaries` filters `tracked = 1`) or the day's hours cards.
 - Emulator screenshots on the Pixel 9 Pro Fold AVD need a display id
   (`adb exec-out screencap -d <id> -p`, ids from `adb shell dumpsys SurfaceFlinger --display-id`);
   without it a warning line is prepended to the PNG. `docs/screenshots/` uses the

@@ -61,6 +61,9 @@ private class Names(locations: List<LocationWithBssids>) {
 
     fun order(id: Long): Int = byId[id]?.sortOrder ?: Int.MAX_VALUE
 
+    /** Whether hours here count; unknown ids count until the flow catches up. */
+    fun tracked(id: Long): Boolean = byId[id]?.tracked ?: true
+
     /** Matches in location sort order. */
     fun sorted(matches: List<ScanMatch>): List<ScanMatch> =
         matches.sortedWith(compareBy({ order(it.locationId) }, { it.locationId }))
@@ -72,9 +75,10 @@ private const val SKIPPED_PREFIX = "skipped:"
 private fun manualPrefix(source: String): String? =
     listOf("runnow:", "test:").firstOrNull { source.startsWith(it) }?.removeSuffix(":")
 
+/** Hours per tracked location; untracked ones only show in the slots. */
 private fun locationStats(events: List<EventWithMatches>, names: Names): List<LocationStats> =
     events
-        .flatMap { e -> e.matches.map { m -> m.locationId to e.event } }
+        .flatMap { e -> e.matches.filter { names.tracked(it.locationId) }.map { m -> m.locationId to e.event } }
         .groupBy({ it.first }, { it.second })
         .map { (locId, evs) ->
             LocationStats(
@@ -159,7 +163,11 @@ fun DayScreen(localDate: String, onBack: () -> Unit) {
                 return@LazyColumn
             }
             if (stats.isEmpty()) {
-                item(key = "header-none") { NoMatchCard() }
+                if (rows.any { it.matches.isNotEmpty() }) {
+                    item(key = "header-untracked") { UntrackedNote() }
+                } else {
+                    item(key = "header-none") { NoMatchCard() }
+                }
             } else {
                 items(stats, key = { "loc-${it.locationId}" }) { st -> LocationCard(st) }
             }
@@ -185,6 +193,16 @@ private fun NoMatchCard() {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
+}
+
+@Composable
+private fun UntrackedNote() {
+    Text(
+        "Only untracked locations matched",
+        Modifier.padding(horizontal = 4.dp),
+        style = MaterialTheme.typography.bodyMedium,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
 }
 
 @Composable

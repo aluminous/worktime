@@ -2,6 +2,7 @@ package us.alumino.worktime.ui
 
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -156,12 +157,21 @@ private fun LocationRow(
     ListItem(
         headlineContent = { Text(l.location.name) },
         supportingContent = {
-            Text(
-                if (empty) "No BSSIDs yet"
-                else Format.bssids(l.bssids.size) + " · " +
-                    (l.location.minRssi?.let { "min " + Format.dbm(it) } ?: "no signal threshold"),
-                color = if (empty) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Column {
+                Text(
+                    if (empty) "No BSSIDs yet"
+                    else Format.bssids(l.bssids.size) + " · " +
+                        (l.location.minRssi?.let { "min " + Format.dbm(it) } ?: "no signal threshold"),
+                    color = if (empty) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (!l.location.tracked) {
+                    Text(
+                        "not tracked",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                    )
+                }
+            }
         },
         leadingContent = { LocationDot(l.location, size = 40.dp) },
         trailingContent = {

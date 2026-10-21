@@ -39,6 +39,9 @@ interface LocationDao {
     @Query("UPDATE location SET icon = :icon WHERE id = :id")
     suspend fun setIcon(id: Long, icon: String)
 
+    @Query("UPDATE location SET tracked = :tracked WHERE id = :id")
+    suspend fun setTracked(id: Long, tracked: Boolean)
+
     /** Colours in use, for picking a fresh one. */
     @Query("SELECT color FROM location")
     suspend fun colors(): List<Int>

@@ -12,6 +12,9 @@ import androidx.room.Relation
  * A named place (Work, Home, ...). [minRssi] (dBm) is an optional match threshold.
  * [color] (ARGB) and [icon] (one Unicode symbol) style its chip; 0 / "" until
  * [LocationRepository] assigns them (see us.alumino.worktime.ui.LocationStyle).
+ * An untracked location ([tracked] false) still matches scans and shows in the day's
+ * slots, the log and the map, but its hours are left out of Today, History and the
+ * day's hours cards.
  */
 @Entity(tableName = "location")
 data class Location(
@@ -21,6 +24,7 @@ data class Location(
     val sortOrder: Int,
     @ColumnInfo(defaultValue = "0") val color: Int = 0,
     @ColumnInfo(defaultValue = "") val icon: String = "",
+    @ColumnInfo(defaultValue = "1") val tracked: Boolean = true,
 )
 
 /** One designated BSSID (lowercase) of a location. */

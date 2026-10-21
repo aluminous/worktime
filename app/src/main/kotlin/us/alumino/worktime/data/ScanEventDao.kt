@@ -37,6 +37,7 @@ interface ScanEventDao {
         return id
     }
 
+    /** Per-day hours of tracked locations (Today and History); untracked ones are left out. */
     @Query(
         """
         SELECT e.localDate AS localDate, l.id AS locationId, l.name AS name,
@@ -48,6 +49,7 @@ interface ScanEventDao {
         FROM scan_match m
         JOIN scan_event e ON e.id = m.eventId
         JOIN location l ON l.id = m.locationId
+        WHERE l.tracked = 1
         GROUP BY e.localDate, l.id
         ORDER BY e.localDate DESC, l.sortOrder, l.id
         """
