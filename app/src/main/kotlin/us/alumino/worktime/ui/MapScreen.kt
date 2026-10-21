@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
@@ -228,7 +229,10 @@ private fun Summary(d: MapData, loading: Boolean) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-    if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    // The slot is always reserved so the legend and canvas don't shift while recomputing.
+    Box(Modifier.fillMaxWidth().height(4.dp)) {
+        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+    }
 }
 
 /** One chip per location, then a grey dot for undesignated BSSIDs. */
