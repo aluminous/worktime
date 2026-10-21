@@ -9,7 +9,7 @@ import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
     entities = [ScanEvent::class, Location::class, LocationBssid::class, ScanMatch::class, Sighting::class],
-    version = 5,
+    version = 6,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -59,9 +59,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v5 -> v6: barometric pressure per scan (null = no barometer / no reading)
+         * and band info per sighting (0 = unknown, i.e. recorded before v6).
+         */
+        val MIGRATION_5_6 = object : Migration(5, 6) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL("ALTER TABLE `scan_event` ADD COLUMN `pressureHpa` REAL")
+                db.execSQL("ALTER TABLE `bssid_sighting` ADD COLUMN `frequencyMhz` INTEGER NOT NULL DEFAULT 0")
+                db.execSQL("ALTER TABLE `bssid_sighting` ADD COLUMN `channelWidthMhz` INTEGER NOT NULL DEFAULT 0")
+            }
+        }
+
         fun build(ctx: Context): AppDatabase =
             Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "worktime.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
                 .build()
 
         private const val SQL_CREATE_LOCATION =

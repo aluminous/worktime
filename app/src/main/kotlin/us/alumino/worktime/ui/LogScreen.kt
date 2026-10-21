@@ -140,7 +140,8 @@ private fun EventRow(em: EventWithMatches, matched: List<Location>) {
             color = dim,
         )
         Text(
-            "${e.resultCount} results" + (e.ageMs?.let { " · age ${it / 1000}s" } ?: ""),
+            "${e.resultCount} results" + (e.ageMs?.let { " · age ${it / 1000}s" } ?: "") +
+                (e.pressureHpa?.let { " · ${Format.hpa(it)}" } ?: ""),
             style = MaterialTheme.typography.bodySmall,
             color = dim,
         )

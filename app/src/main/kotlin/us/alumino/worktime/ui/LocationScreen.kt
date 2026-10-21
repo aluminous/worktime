@@ -233,7 +233,10 @@ private fun LocationEditor(
                             )
                         } else {
                             val seen = Format.seen(st.slotCount, totalSlots) + " · " + Format.lastSeen(st.lastSeenMs)
-                            Text(if (st.ssid.isNotEmpty()) "${st.ssid} · ${seen.lowercaseFirst()}" else seen)
+                            val band = if (st.frequencyMhz != 0) Format.band(st.frequencyMhz) + " · " else ""
+                            Text(
+                                if (st.ssid.isNotEmpty()) "${st.ssid} · $band${seen.lowercaseFirst()}" else band + seen,
+                            )
                         }
                     },
                     leadingContent = {
@@ -412,6 +415,9 @@ private fun NetworkRow(
                     Text("Hidden network", fontStyle = FontStyle.Italic)
                 } else {
                     Text(n.ssid)
+                }
+                Format.bandWidth(n.frequencyMhz, n.channelWidthMhz)?.let {
+                    Text(it, style = MaterialTheme.typography.labelSmall)
                 }
                 // Only service scans are recorded; the picker scan itself is not a sighting.
                 if (stats != null) {

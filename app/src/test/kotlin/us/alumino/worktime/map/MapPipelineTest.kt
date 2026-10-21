@@ -29,10 +29,10 @@ class MapPipelineTest {
             for (ap in aps) {
                 val d = hypot(ap.x - px, ap.y - py).coerceAtLeast(0.5)
                 val rssi = (Radio.P0_DBM - 10 * Radio.PATH_LOSS_EXPONENT * log10(d) + 4 * gaussian()).toInt()
-                if (rssi >= -88) rows += SightingRow(id, id * 1_800_000, id * 1_800_000, "scan", ap.bssid, "", rssi, 0)
+                if (rssi >= -88) rows += SightingRow(id, id * 1_800_000, id * 1_800_000, "scan", ap.bssid, "", rssi, 0, 0, 0)
             }
             // Cached results from the other office must not bridge the two.
-            for (ap in stale) rows += SightingRow(id, id * 1_800_000, id * 1_800_000, "cached", ap.bssid, "", -55, 90_000)
+            for (ap in stale) rows += SightingRow(id, id * 1_800_000, id * 1_800_000, "cached", ap.bssid, "", -55, 90_000, 0, 0)
         }
         repeat(300) { scan(rnd.nextDouble(-5.0, 35.0), rnd.nextDouble(-5.0, 35.0), officeA, if (it % 10 == 0) officeB else emptyList()) }
         repeat(80) { scan(1000 + rnd.nextDouble(-10.0, 10.0), rnd.nextDouble(-10.0, 10.0), officeB, emptyList()) }

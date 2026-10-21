@@ -15,8 +15,19 @@ import kotlin.math.min
  * 4. Time-decay weights, so an AP that moved drifts towards its new neighbours.
  */
 
-/** One BSSID on the map. [scans] = number of usable scans it appeared in. */
-data class Node(val bssid: String, val ssid: String, val scans: Int, val bestRssi: Int)
+/**
+ * One BSSID on the map. [scans] = number of usable scans it appeared in.
+ * [frequencyMhz] is the most common non-zero frequency it reported (0 = unknown) and
+ * [channelWidthMhz] the most common non-zero width at that frequency.
+ */
+data class Node(
+    val bssid: String,
+    val ssid: String,
+    val scans: Int,
+    val bestRssi: Int,
+    val frequencyMhz: Int = 0,
+    val channelWidthMhz: Int = 0,
+)
 
 /**
  * Two BSSIDs seen together in [count] scans. [distance] is the target distance in
@@ -63,6 +74,18 @@ object Cooccurrence {
         var ssid = ""
         var ssidAtMs = Long.MIN_VALUE
         var bestRssi = Int.MIN_VALUE
+        /** (frequency, width) -> count, non-zero frequencies only. */
+        val bands = HashMap<Pair<Int, Int>, Int>()
+
+        /** Most common frequency, then its most common non-zero width; ties go to the lower value. */
+        fun band(): Pair<Int, Int> {
+            val freq = bands.entries.groupBy({ it.key.first }, { it.value })
+                .mapValues { it.value.sum() }
+                .entries.sortedBy { it.key }.maxByOrNull { it.value }?.key ?: return 0 to 0
+            val width = bands.entries.filter { it.key.first == freq && it.key.second != 0 }
+                .sortedBy { it.key.second }.maxByOrNull { it.value }?.key?.second ?: 0
+            return freq to width
+        }
     }
 
     private class PairAcc {
@@ -96,6 +119,7 @@ object Cooccurrence {
             val n = acc.getOrPut(s.bssid) { NodeAcc(s.bssid) }
             n.scans++
             if (s.rssi > n.bestRssi) n.bestRssi = s.rssi
+            if (s.frequencyMhz != 0) n.bands.merge(s.frequencyMhz to s.channelWidthMhz, 1, Int::plus)
             if (s.ssid.isNotEmpty() && s.scannedAtMs >= n.ssidAtMs) {
                 n.ssid = s.ssid
                 n.ssidAtMs = s.scannedAtMs
@@ -103,7 +127,7 @@ object Cooccurrence {
         }
         // Sorted by BSSID so the node order (and hence the layout) does not depend on row order.
         val nodes = acc.values.filter { it.scans >= MIN_SCANS }.sortedBy { it.bssid }
-            .map { Node(it.bssid, it.ssid, it.scans, it.bestRssi) }
+            .map { a -> a.band().let { (f, w) -> Node(a.bssid, a.ssid, a.scans, a.bestRssi, f, w) } }
         val index = HashMap<String, Int>(nodes.size * 2).apply {
             nodes.forEachIndexed { i, n -> put(n.bssid, i) }
         }

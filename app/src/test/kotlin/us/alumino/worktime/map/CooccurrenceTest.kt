@@ -7,8 +7,15 @@ import us.alumino.worktime.data.SightingRow
 
 class CooccurrenceTest {
 
-    private fun row(eventId: Long, bssid: String, rssi: Int = -60, ageMs: Long = 0, ssid: String = "") =
-        SightingRow(eventId, slotStartMs = 0, scannedAtMs = eventId * 1000, source = "scan", bssid, ssid, rssi, ageMs)
+    private fun row(
+        eventId: Long,
+        bssid: String,
+        rssi: Int = -60,
+        ageMs: Long = 0,
+        ssid: String = "",
+        freq: Int = 0,
+        width: Int = 0,
+    ) = SightingRow(eventId, slotStartMs = 0, scannedAtMs = eventId * 1000, source = "scan", bssid, ssid, rssi, ageMs, freq, width)
 
     private fun scan(eventId: Long, vararg bssids: String) = bssids.map { row(eventId, it) }
 
@@ -71,6 +78,21 @@ class CooccurrenceTest {
         val ab = g.edge("a", "b")!!
         assertEquals(2.0 / (5 + 2 - 2), ab.jaccard, 1e-9)
         val a = g.nodes.first { it.bssid == "a" }
-        assertEquals(Node("a", "Office", 5, -50), a)
+        assertEquals(Node("a", "Office", 5, -50, 0, 0), a)
+    }
+
+    @Test
+    fun bandIsMostCommonNonZeroFrequency() {
+        val rows = listOf(
+            row(1, "a", freq = 5180, width = 80), row(1, "b", freq = 2412, width = 20),
+            row(2, "a", freq = 5180, width = 80), row(2, "b"),
+            row(3, "a", freq = 2437, width = 20), row(3, "b"),
+            row(4, "a"), row(4, "b"),
+        )
+        val g = Cooccurrence.build(rows)
+        val a = g.nodes.first { it.bssid == "a" }
+        assertEquals(5180 to 80, a.frequencyMhz to a.channelWidthMhz)
+        val b = g.nodes.first { it.bssid == "b" }
+        assertEquals(2412 to 20, b.frequencyMhz to b.channelWidthMhz)
     }
 }

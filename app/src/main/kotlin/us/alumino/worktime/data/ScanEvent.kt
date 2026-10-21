@@ -9,7 +9,8 @@ import androidx.room.Relation
  * One scan attempt (or a skipped slot). [source] is e.g. "scan", "cached",
  * "connected", or "skipped:<reason>" (a "+connected" suffix means at least one
  * location matched via the connected AP). [matched] is true if any location
- * matched; [rssi] / [ageMs] are those of the strongest match.
+ * matched; [rssi] / [ageMs] are those of the strongest match. [pressureHpa] is
+ * the barometer reading taken alongside the scan (null if none).
  */
 @Entity(tableName = "scan_event")
 data class ScanEvent(
@@ -24,6 +25,7 @@ data class ScanEvent(
     val source: String,
     val resultCount: Int,
     val ageMs: Long?,
+    val pressureHpa: Float? = null,
 )
 
 /** A scan event with the per-location matches it produced (empty if none). */

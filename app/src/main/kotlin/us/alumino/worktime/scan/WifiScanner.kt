@@ -4,6 +4,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.wifi.ScanResult
 import android.net.wifi.WifiManager
 import android.os.SystemClock
 import android.util.Log
@@ -23,6 +24,10 @@ class WifiScanner(ctx: Context) {
         val rssi: Int,
         /** Age of the result relative to now (ms). */
         val ageMs: Long,
+        /** Primary channel centre frequency; 0 = unknown. */
+        val frequencyMhz: Int = 0,
+        /** 20/40/80/160/320; 0 = unknown. */
+        val channelWidthMhz: Int = 0,
     )
 
     data class ScanOutcome(
@@ -98,8 +103,22 @@ class WifiScanner(ctx: Context) {
                     rssi = r.level,
                     // ScanResult.timestamp is microseconds since boot.
                     ageMs = nowMs - r.timestamp / 1000L,
+                    frequencyMhz = r.frequency,
+                    channelWidthMhz = widthMhz(r.channelWidth),
                 )
             }
             .sortedByDescending { it.rssi }
+    }
+
+    companion object {
+        /** [ScanResult.channelWidth] -> MHz; 80+80 counts as 160; 0 if unknown. */
+        fun widthMhz(channelWidth: Int): Int = when (channelWidth) {
+            ScanResult.CHANNEL_WIDTH_20MHZ -> 20
+            ScanResult.CHANNEL_WIDTH_40MHZ -> 40
+            ScanResult.CHANNEL_WIDTH_80MHZ -> 80
+            ScanResult.CHANNEL_WIDTH_160MHZ, ScanResult.CHANNEL_WIDTH_80MHZ_PLUS_MHZ -> 160
+            ScanResult.CHANNEL_WIDTH_320MHZ -> 320
+            else -> 0
+        }
     }
 }

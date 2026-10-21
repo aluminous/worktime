@@ -17,6 +17,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -30,6 +31,7 @@ import us.alumino.worktime.data.Sightings
 import us.alumino.worktime.schedule.AlarmScheduler
 import java.time.Instant
 import java.time.ZoneId
+import java.util.Locale
 
 /**
  * Location-type foreground service that performs the scans of one slot (or a
@@ -135,7 +137,10 @@ class SlotScanService : Service() {
 
     private suspend fun scanAndRecord(slotStartMs: Long, offsetMin: Int, prefix: String) {
         val targets = App.instance.locations.targets()
+        // Read in parallel with the scan (it finishes well within the scan time).
+        val pressure = scope.async { Barometer.read(this@SlotScanService) }
         val outcome = scanner.scanOnce()
+        val pressureHpa = pressure.await()
         val conn = connected.current()
         val matches = Matcher.evaluate(targets, conn, outcome.networks)
         val best = matches.maxByOrNull { it.rssi }
@@ -153,6 +158,7 @@ class SlotScanService : Service() {
             source = source,
             resultCount = outcome.networks.size,
             ageMs = best?.ageMs,
+            pressureHpa = pressureHpa,
         )
         val rows = matches.map {
             ScanMatch(
@@ -167,7 +173,15 @@ class SlotScanService : Service() {
         // Every network seen (not only designated ones); feeds "seen in x of y slots" and the map.
         // distinctBy guards the (eventId, bssid) key; networks are strongest-first, so it keeps the best.
         val sightings = outcome.networks.distinctBy { it.bssid }.map {
-            Sighting(eventId = 0, bssid = it.bssid, ssid = it.ssid, rssi = it.rssi, ageMs = it.ageMs)
+            Sighting(
+                eventId = 0,
+                bssid = it.bssid,
+                ssid = it.ssid,
+                rssi = it.rssi,
+                ageMs = it.ageMs,
+                frequencyMhz = it.frequencyMhz,
+                channelWidthMhz = it.channelWidthMhz,
+            )
         }
         val db = App.instance.db
         db.scanEventDao().insertWithMatches(event, rows, sightings)
@@ -177,7 +191,8 @@ class SlotScanService : Service() {
             "scan slot=${Instant.ofEpochMilli(slotStartMs)} off=$offsetMin source=$source " +
                 "n=${outcome.networks.size} targets=${targets.size} " +
                 "matched=${matches.map { "${it.locationId}:${it.via}:${it.rssi}" }} " +
-                "rssi=${best?.rssi} age=${best?.ageMs} connected=$conn sightings=${sightings.size}",
+                "rssi=${best?.rssi} age=${best?.ageMs} connected=$conn sightings=${sightings.size} " +
+                "p=${pressureHpa?.let { "%.1f".format(Locale.ROOT, it) }}",
         )
     }
 

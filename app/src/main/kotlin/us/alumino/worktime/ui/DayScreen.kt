@@ -319,7 +319,7 @@ private fun ScanLine(em: EventWithMatches, names: Names) {
                 Text(reading(m.rssi) + " ·", style = small, color = dim)
             }
             Text(
-                (listOfNotNull(fallback, e.source, "${e.resultCount} results")).joinToString(" · "),
+                (listOfNotNull(fallback, e.source, "${e.resultCount} results", e.pressureHpa?.let(Format::hpa))).joinToString(" · "),
                 style = small,
                 color = dim,
             )

@@ -81,6 +81,24 @@ object Format {
     /** "Work −50 dBm (same room)": text-only form for inline lists of matches. */
     fun matchProximity(name: String, rssi: Int): String = "${match(name, rssi)} (${Proximity.of(rssi).label})"
 
+    /** "1013.2 hPa" (one decimal). */
+    fun hpa(pressure: Float): String = String.format(Locale.getDefault(), "%.1f hPa", pressure)
+
+    /** "2.4 GHz" / "5 GHz" / "6 GHz" by centre frequency, "?" otherwise (incl. 0 = unknown). */
+    fun band(frequencyMhz: Int): String = when (frequencyMhz) {
+        in 2400..2500 -> "2.4 GHz"
+        in 5150..5900 -> "5 GHz"
+        in 5925..7125 -> "6 GHz"
+        else -> "?"
+    }
+
+    /** "5 GHz · 80 MHz", "5 GHz" without a width, or null when nothing is known. */
+    fun bandWidth(frequencyMhz: Int, channelWidthMhz: Int): String? = when {
+        frequencyMhz == 0 && channelWidthMhz == 0 -> null
+        channelWidthMhz == 0 -> band(frequencyMhz)
+        else -> "${band(frequencyMhz)} · $channelWidthMhz MHz"
+    }
+
     /** Signed integer with typographic minus: "−1", "0", "+1" (plus optional). */
     fun signed(n: Int, plus: Boolean = true): String = when {
         n < 0 -> "−${-n}"

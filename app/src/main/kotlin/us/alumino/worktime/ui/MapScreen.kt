@@ -468,6 +468,13 @@ private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                Format.bandWidth(node.frequencyMhz, node.channelWidthMhz)?.let {
+                    Text(
+                        it,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 if (designated.isEmpty()) {
                     Text(
                         "Not designated for a location",

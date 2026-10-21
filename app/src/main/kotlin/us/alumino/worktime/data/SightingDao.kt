@@ -20,7 +20,7 @@ interface SightingDao {
         """
         SELECT s.bssid AS bssid, MAX(s.ssid) AS ssid, COUNT(DISTINCT e.slotStartMs) AS slotCount,
                COUNT(*) AS scanCount, MAX(e.scannedAtMs) AS lastSeenMs, MAX(s.rssi) AS bestRssi,
-               AVG(s.rssi) AS meanRssi
+               AVG(s.rssi) AS meanRssi, MAX(s.frequencyMhz) AS frequencyMhz
         FROM bssid_sighting s
         JOIN scan_event e ON e.id = s.eventId
         WHERE e.scannedAtMs >= :sinceMs
@@ -43,7 +43,8 @@ interface SightingDao {
     @Query(
         """
         SELECT s.eventId AS eventId, e.slotStartMs AS slotStartMs, e.scannedAtMs AS scannedAtMs,
-               e.source AS source, s.bssid AS bssid, s.ssid AS ssid, s.rssi AS rssi, s.ageMs AS ageMs
+               e.source AS source, s.bssid AS bssid, s.ssid AS ssid, s.rssi AS rssi, s.ageMs AS ageMs,
+               s.frequencyMhz AS frequencyMhz, s.channelWidthMhz AS channelWidthMhz
         FROM bssid_sighting s
         JOIN scan_event e ON e.id = s.eventId
         WHERE e.scannedAtMs >= :sinceMs
@@ -55,7 +56,8 @@ interface SightingDao {
 
 /**
  * Per-BSSID aggregate over the sightings window. [ssid] is MAX(ssid), i.e. any
- * non-empty name seen for it ("" if always hidden).
+ * non-empty name seen for it ("" if always hidden). [frequencyMhz] is
+ * MAX(frequencyMhz) (0 if never recorded).
  */
 data class BssidStats(
     val bssid: String,
@@ -65,6 +67,7 @@ data class BssidStats(
     val lastSeenMs: Long,
     val bestRssi: Int,
     val meanRssi: Double,
+    val frequencyMhz: Int,
 )
 
 /** One sighting with its event's slot, time and source. */
@@ -77,4 +80,8 @@ data class SightingRow(
     val ssid: String,
     val rssi: Int,
     val ageMs: Long,
+    /** 0 = unknown. */
+    val frequencyMhz: Int = 0,
+    /** 0 = unknown. */
+    val channelWidthMhz: Int = 0,
 )
