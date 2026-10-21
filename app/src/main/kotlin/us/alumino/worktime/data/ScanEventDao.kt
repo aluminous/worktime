@@ -23,6 +23,20 @@ interface ScanEventDao {
         return id
     }
 
+    @Insert
+    suspend fun insertSightings(rows: List<Sighting>)
+
+    /**
+     * Inserts [event], its [matches] and the [sightings] of every network it saw, in
+     * one transaction (eventIds are replaced by the new row id).
+     */
+    @Transaction
+    suspend fun insertWithMatches(event: ScanEvent, matches: List<ScanMatch>, sightings: List<Sighting>): Long {
+        val id = insertWithMatches(event, matches)
+        if (sightings.isNotEmpty()) insertSightings(sightings.map { it.copy(eventId = id) })
+        return id
+    }
+
     @Query(
         """
         SELECT e.localDate AS localDate, l.id AS locationId, l.name AS name,
@@ -51,7 +65,7 @@ interface ScanEventDao {
     )
     fun eventsForDate(localDate: String): Flow<List<EventWithMatches>>
 
-    /** Deletes all events; their matches go with them (FK cascade). */
+    /** Deletes all events; their matches and sightings go with them (FK cascade). */
     @Query("DELETE FROM scan_event")
     suspend fun deleteAll()
 }

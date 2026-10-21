@@ -59,3 +59,4 @@ Full checklist: "Verification" section of the plan. Quick pointers:
   round strokes, black, tinted at use via `AppIcon`); no icon library.
 - Notification channel `App.CHANNEL_SCAN` ("slot_scan") is created in `App.onCreate`.
 - BSSIDs are stored and compared lowercase.
+- `bssid_sighting` keeps every network seen by service scans for `Sightings.WINDOW_DAYS`.

@@ -8,14 +8,15 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [ScanEvent::class, Location::class, LocationBssid::class, ScanMatch::class],
-    version = 2,
+    entities = [ScanEvent::class, Location::class, LocationBssid::class, ScanMatch::class, Sighting::class],
+    version = 3,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
 
     abstract fun scanEventDao(): ScanEventDao
     abstract fun locationDao(): LocationDao
+    abstract fun sightingDao(): SightingDao
 
     companion object {
         /**
@@ -32,9 +33,17 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /** v2 -> v3: adds the rolling bssid_sighting table. SQL mirrors Room's generated schema. */
+        val MIGRATION_2_3 = object : Migration(2, 3) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(SQL_CREATE_BSSID_SIGHTING)
+                db.execSQL(SQL_INDEX_BSSID_SIGHTING_BSSID)
+            }
+        }
+
         fun build(ctx: Context): AppDatabase =
             Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "worktime.db")
-                .addMigrations(MIGRATION_1_2)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3)
                 .build()
 
         private const val SQL_CREATE_LOCATION =
@@ -45,5 +54,9 @@ abstract class AppDatabase : RoomDatabase() {
             "CREATE TABLE IF NOT EXISTS `scan_match` (`eventId` INTEGER NOT NULL, `locationId` INTEGER NOT NULL, `bssid` TEXT NOT NULL, `rssi` INTEGER NOT NULL, `via` TEXT NOT NULL, `ageMs` INTEGER, PRIMARY KEY(`eventId`, `locationId`), FOREIGN KEY(`eventId`) REFERENCES `scan_event`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE , FOREIGN KEY(`locationId`) REFERENCES `location`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
         private const val SQL_INDEX_SCAN_MATCH_LOCATION =
             "CREATE INDEX IF NOT EXISTS `index_scan_match_locationId` ON `scan_match` (`locationId`)"
+        private const val SQL_CREATE_BSSID_SIGHTING =
+            "CREATE TABLE IF NOT EXISTS `bssid_sighting` (`eventId` INTEGER NOT NULL, `bssid` TEXT NOT NULL, `ssid` TEXT NOT NULL, `rssi` INTEGER NOT NULL, `ageMs` INTEGER NOT NULL, PRIMARY KEY(`eventId`, `bssid`), FOREIGN KEY(`eventId`) REFERENCES `scan_event`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+        private const val SQL_INDEX_BSSID_SIGHTING_BSSID =
+            "CREATE INDEX IF NOT EXISTS `index_bssid_sighting_bssid` ON `bssid_sighting` (`bssid`)"
     }
 }

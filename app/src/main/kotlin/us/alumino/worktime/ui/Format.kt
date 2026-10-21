@@ -32,6 +32,13 @@ object Format {
     /** "1 slot" / "19 slots". */
     fun slots(n: Int): String = if (n == 1) "1 slot" else "$n slots"
 
+    /** "Seen in 41 of 120 slots", or "Seen in 1 slot" when [total] is 0 (unknown). */
+    fun seen(slots: Int, total: Int): String =
+        if (total > 0) "Seen in $slots of $total slots" else "Seen in ${slots(slots)}"
+
+    /** "last Tue 18:30" */
+    fun lastSeen(ms: Long): String = "last ${zoned(ms).format(nextFmt)}"
+
     /** "1 BSSID" / "2 BSSIDs". */
     fun bssids(n: Int): String = if (n == 1) "1 BSSID" else "$n BSSIDs"
 
