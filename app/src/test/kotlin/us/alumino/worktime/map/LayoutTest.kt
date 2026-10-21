@@ -149,4 +149,41 @@ class LayoutTest {
         // Long side stays the long side: corner to corner along the 58 m row.
         assertEquals(58.0, l.dist(0, cols - 1), 12.0)
     }
+
+    /** Every component of [solved] mirrored (x → −x), then turned by 90°: (x, y) → (−y, −x). */
+    private fun mirroredAndTurned(solved: SolvedLayout) = SolvedLayout(
+        solved.graph,
+        solved.parts.map { p ->
+            p?.let { SolvedLayout.Part(it.members, DoubleArray(it.xs.size) { i -> -it.ys[i] }, DoubleArray(it.xs.size) { i -> -it.xs[i] }, it.height, it.width) }
+        },
+        solved.stress,
+        solved.iterations,
+    )
+
+    private fun MapLayout.positions(g: CoGraph) =
+        g.nodes.indices.associate { g.nodes[it].bssid to (x(it) to y(it)) }
+
+    @Test
+    fun alignUndoesRotationAndReflection() {
+        // Two asymmetric components, so a wrong rotation or mirror would show.
+        val g = graph(
+            9,
+            Triple(0, 1, 2.0), Triple(1, 2, 5.0), Triple(0, 2, 6.0), Triple(2, 3, 3.0),
+            Triple(4, 5, 4.0), Triple(5, 6, 2.0), Triple(4, 6, 5.0), Triple(6, 7, 1.0),
+        )
+        val solved = Layout.solve(g)
+        val before = Layout.pack(solved, 1.0)
+        val aligned = Layout.align(before.positions(g), mirroredAndTurned(solved))
+        assertArrayEquals(before.points, Layout.pack(aligned, 1.0).points, 1e-3f)
+    }
+
+    @Test
+    fun alignLeavesComponentsWithFewerThanTwoSharedNodes() {
+        val g = graph(4, Triple(0, 1, 2.0), Triple(1, 2, 3.0), Triple(0, 2, 4.0))
+        val turned = mirroredAndTurned(Layout.solve(g))
+        // Only one node of the component is known (plus the singleton): nothing to fit.
+        val previous = mapOf("n0" to (100f to 100f), "n3" to (5f to 5f))
+        val aligned = Layout.align(previous, turned)
+        assertArrayEquals(Layout.pack(turned, 1.0).points, Layout.pack(aligned, 1.0).points, 0f)
+    }
 }

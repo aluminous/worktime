@@ -1,6 +1,10 @@
 package us.alumino.worktime.ui
 
+import android.animation.ValueAnimator
 import android.util.Log
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -68,6 +72,7 @@ import us.alumino.worktime.map.CoGraph
 import us.alumino.worktime.map.Cooccurrence
 import us.alumino.worktime.map.Layout
 import us.alumino.worktime.map.LayoutStore
+import us.alumino.worktime.map.MapLayout
 import us.alumino.worktime.map.Node
 import us.alumino.worktime.map.SolvedLayout
 import kotlin.math.ln
@@ -77,11 +82,21 @@ import kotlin.math.min
 /** The graph and its per-component layouts; packing to the canvas happens in [MapCanvas]. */
 private class MapData(val graph: CoGraph, val solved: SolvedLayout)
 
+/** Packed positions (metres) by BSSID: what [Layout.align] fits a new solve to. */
+private fun MapLayout.positions(g: CoGraph): Map<String, Pair<Float, Float>> =
+    g.nodes.indices.associate { g.nodes[it].bssid to (x(it) to y(it)) }
+
 /** SSID, or the last three octets of the BSSID ("dd:69:ed") for hidden networks. */
 private fun Node.label(): String = ssid.ifEmpty { bssid.takeLast(8) }
 
 /** Zoom (relative to fit-to-screen) at which node labels appear. */
 private const val LABEL_ZOOM = 2f
+
+/** Duration of the move from one layout to the next. */
+private const val MOVE_MS = 600
+
+private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
+private fun lerp(a: Offset, b: Offset, t: Float) = a + (b - a) * t
 
 /**
  * Experimental map of every BSSID in the sightings window: access points heard
@@ -105,10 +120,16 @@ fun MapScreen(onBack: () -> Unit) {
         loading = true
         try {
             val rows = App.instance.db.sightingDao().sightingsSince(Sightings.windowStartMs())
+            val old = data
             // O(k²) pairs per scan and O(n²) per layout iteration: keep it off the main thread.
             data = withContext(Dispatchers.Default) {
                 val graph = Cooccurrence.build(rows)
-                val solved = Layout.solve(graph, store.load())
+                val stored = store.load()
+                // Turn each group to match the picture on screen (or the stored one), so a
+                // recompute from MDS does not come out rotated or mirrored.
+                val previous = old?.let { Layout.pack(it.solved, 1.0).positions(it.graph) }
+                    ?: stored.mapValues { (_, p) -> p.x.toFloat() to p.y.toFloat() }
+                val solved = Layout.align(previous, Layout.solve(graph, stored))
                 // Stored positions only matter within a component, so any packing will do.
                 store.save(graph, Layout.pack(solved, 1.0))
                 MapData(graph, solved)
@@ -256,8 +277,30 @@ private fun MapCanvas(
     var fitScale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
 
+    // A new layout (from Recompute) moves nodes from where they are drawn to [l] over
+    // [progress]; repacking for a new canvas shape snaps. Nodes not in [from] fade in.
+    val progress = remember { Animatable(1f) }
+    var from by remember { mutableStateOf<Map<String, Offset>>(emptyMap()) }
+    var shown by remember { mutableStateOf<Pair<MapData, MapLayout>?>(null) }
+
     LaunchedEffect(l, size) {
         if (size == IntSize.Zero || g.nodes.isEmpty()) return@LaunchedEffect
+        val prev = shown
+        shown = d to l
+        val animate = prev != null && prev.first !== d && ValueAnimator.areAnimatorsEnabled()
+        if (animate) {
+            // Start from the drawn positions, which may be mid-way through a previous move.
+            val (pd, pl) = prev
+            val t = progress.value
+            from = pd.graph.nodes.indices.associate { i ->
+                val bssid = pd.graph.nodes[i].bssid
+                val end = Offset(pl.x(i), pl.y(i))
+                bssid to (from[bssid]?.let { lerp(it, end, t) } ?: end)
+            }
+            progress.snapTo(0f)
+        } else {
+            progress.snapTo(1f)
+        }
         var minX = Float.MAX_VALUE
         var minY = Float.MAX_VALUE
         var maxX = -Float.MAX_VALUE
@@ -269,12 +312,24 @@ private fun MapCanvas(
         val w = max(maxX - minX, 10f)
         val h = max(maxY - minY, 10f)
         val s = 0.85f * min(size.width / w, size.height / h)
-        fitScale = s
-        scale = s
-        offset = Offset(
+        val o = Offset(
             size.width / 2f - (minX + maxX) / 2f * s,
             size.height / 2f - (minY + maxY) / 2f * s,
         )
+        fitScale = s
+        if (!animate || scale == 0f) {
+            scale = s
+            offset = o
+        }
+        if (animate) {
+            // The view glides from wherever it was panned or zoomed to the new fit.
+            val s0 = if (scale == 0f) s else scale
+            val o0 = offset
+            progress.animateTo(1f, tween(MOVE_MS, easing = FastOutSlowInEasing)) {
+                scale = lerp(s0, s, value)
+                offset = lerp(o0, o, value)
+            }
+        }
     }
 
     val maxScans = remember(g) { g.nodes.maxOfOrNull { it.scans } ?: 1 }
@@ -330,11 +385,22 @@ private fun MapCanvas(
             },
     ) {
         if (scale == 0f) return@Canvas
-        fun at(i: Int) = Offset(offset.x + l.x(i) * scale, offset.y + l.y(i) * scale)
+        val t = progress.value
+        val moving = t < 1f
+        // World position of node i at this frame of the move; taps use the final ones.
+        fun world(i: Int): Offset {
+            val end = Offset(l.x(i), l.y(i))
+            if (!moving) return end
+            return from[g.nodes[i].bssid]?.let { lerp(it, end, t) } ?: end
+        }
+        // New nodes (and their edges) grow and fade in; everything else is fully drawn.
+        fun appear(i: Int) = if (moving && g.nodes[i].bssid !in from) t else 1f
+        fun at(i: Int) = world(i).let { Offset(offset.x + it.x * scale, offset.y + it.y * scale) }
         val stroke = 1.dp.toPx()
         for (e in g.edges) {
+            val alpha = (0.15f + 0.6f * e.weight.toFloat()).coerceAtMost(1f) * min(appear(e.a), appear(e.b))
             drawLine(
-                edgeColor.copy(alpha = (0.15f + 0.6f * e.weight.toFloat()).coerceAtMost(1f)),
+                edgeColor.copy(alpha = alpha),
                 at(e.a),
                 at(e.b),
                 strokeWidth = stroke,
@@ -347,12 +413,15 @@ private fun MapCanvas(
             val c = at(i)
             val loc = locationOf[node.bssid]
             val style = loc?.let { styles[it.id] }
+            val grow = appear(i)
+            if (grow <= 0f) continue
             var radius = (4f + 6f * ln(node.scans.toFloat()) / scansLog).coerceIn(4f, 10f).dp.toPx()
             if (style?.second != null) radius = max(radius, iconRadius.toPx())
+            radius *= grow
             if (c.x < -radius || c.y < -radius || c.x > size.width + radius || c.y > size.height + radius) continue
-            drawCircle(style?.first ?: other, radius, c)
+            drawCircle(style?.first ?: other, radius, c, alpha = grow)
             style?.second?.let { g ->
-                drawText(g, topLeft = Offset(c.x - g.size.width / 2f, c.y - g.size.height / 2f))
+                drawText(g, topLeft = Offset(c.x - g.size.width / 2f, c.y - g.size.height / 2f), alpha = grow)
             }
             if (i == selected) drawCircle(ringColor, radius + 3.dp.toPx(), c, style = Stroke(2.dp.toPx()))
             // Designated nodes always carry their location name; others are labelled only when zoomed in.
@@ -370,8 +439,9 @@ private fun MapCanvas(
                     topLeft = Offset(topLeft.x - pad, topLeft.y),
                     size = Size(text.size.width + 2 * pad, text.size.height.toFloat()),
                     cornerRadius = CornerRadius(pad * 2),
+                    alpha = grow,
                 )
-                drawText(text, topLeft = topLeft)
+                drawText(text, topLeft = topLeft, alpha = grow)
             }
         }
     }

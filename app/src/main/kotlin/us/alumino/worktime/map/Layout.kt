@@ -2,6 +2,7 @@ package us.alumino.worktime.map
 
 import java.util.PriorityQueue
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
@@ -147,6 +148,76 @@ object Layout {
             }
         }
         return MapLayout(out, boxes, solved.stress, solved.iterations)
+    }
+
+    /**
+     * Turns each component of [solved] to best match [previous] positions (metres, by
+     * BSSID). A stress solve is only defined up to rotation, reflection and translation,
+     * so without this a recompute can flip a group that did not change.
+     *
+     * Per component with ≥ 2 nodes in [previous]: the orthogonal Procrustes fit of the
+     * new positions of those nodes onto their previous ones. In 2-D, with both sets
+     * centred, the best rotation of p onto q is θ = atan2(Σ px qy − py qx, Σ px qx + py qy)
+     * and its fit is the length of that vector; the mirrored set (−x) is tried too and
+     * the better of the two wins. Translation is dropped: [pack] places components anew.
+     */
+    fun align(previous: Map<String, Pair<Float, Float>>, solved: SolvedLayout): SolvedLayout {
+        if (previous.isEmpty()) return solved
+        val nodes = solved.graph.nodes
+        val parts = solved.parts.map { part ->
+            if (part == null) return@map null
+            val shared = part.members.indices.filter { nodes[part.members[it]].bssid in previous }
+            if (shared.size < 2) return@map part
+            var pcx = 0.0
+            var pcy = 0.0
+            var qcx = 0.0
+            var qcy = 0.0
+            for (i in shared) {
+                val q = previous.getValue(nodes[part.members[i]].bssid)
+                pcx += part.xs[i]; pcy += part.ys[i]
+                qcx += q.first; qcy += q.second
+            }
+            pcx /= shared.size; pcy /= shared.size
+            qcx /= shared.size; qcy /= shared.size
+            // a = Σ p·q, b = Σ p × q, for p as is and for p mirrored (x → −x).
+            var a = 0.0
+            var b = 0.0
+            var am = 0.0
+            var bm = 0.0
+            for (i in shared) {
+                val q = previous.getValue(nodes[part.members[i]].bssid)
+                val px = part.xs[i] - pcx
+                val py = part.ys[i] - pcy
+                val qx = q.first - qcx
+                val qy = q.second - qcy
+                a += px * qx + py * qy
+                b += px * qy - py * qx
+                am += -px * qx + py * qy
+                bm += -px * qy - py * qx
+            }
+            val mirror = hypot(am, bm) > hypot(a, b) + 1e-9
+            val theta = if (mirror) atan2(bm, am) else atan2(b, a)
+            if (!mirror && abs(theta) < 1e-9) return@map part
+            val c = cos(theta)
+            val s = sin(theta)
+            val n = part.members.size
+            val xs = DoubleArray(n)
+            val ys = DoubleArray(n)
+            for (i in 0 until n) {
+                val x = if (mirror) -part.xs[i] else part.xs[i]
+                val y = part.ys[i]
+                xs[i] = c * x - s * y
+                ys[i] = s * x + c * y
+            }
+            val minX = xs.min()
+            val minY = ys.min()
+            for (i in 0 until n) {
+                xs[i] -= minX
+                ys[i] -= minY
+            }
+            SolvedLayout.Part(part.members, xs, ys, xs.max(), ys.max())
+        }
+        return SolvedLayout(solved.graph, parts, solved.stress, solved.iterations)
     }
 
     /** One connected component with ≥ 2 nodes, in local indices 0 until n. */
