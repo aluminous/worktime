@@ -199,15 +199,15 @@ private fun WarningCard(title: String, body: String, onClick: () -> Unit) {
     }
 }
 
-/** Hours worked, rounded to half hours (see [WorkHours]). */
-private fun DayLocationSummary.workedMs(): Long = WorkHours.workedMs(firstNominalMs, lastNominalMs)
+/** Rounded span incl. break, in ms (see [WorkHours]). */
+private fun DayLocationSummary.spanMs(): Long = WorkHours.spanMs(firstNominalMs, lastNominalMs)
 
 /**
  * Rounded start – end, e.g. "09:30 – 19:00". When rounding leaves no span (a
  * single match at 09:01 would read "09:30 – 09:00"), shows the nominal times.
  */
 private fun DayLocationSummary.workRange(): String =
-    if (workedMs() > 0) Format.range(WorkHours.startOf(firstNominalMs), WorkHours.endOf(lastNominalMs))
+    if (spanMs() > 0) Format.range(WorkHours.startOf(firstNominalMs), WorkHours.endOf(lastNominalMs))
     else Format.range(firstNominalMs, lastNominalMs)
 
 /** Today at a glance: time per location, tracking status, and "Run now". */
@@ -240,7 +240,7 @@ private fun TodayCard(
                 )
             } else {
                 Text(
-                    Format.duration(first.workedMs()),
+                    Format.worked(first.spanMs()),
                     style = MaterialTheme.typography.displaySmall,
                 )
                 Text(
@@ -249,7 +249,7 @@ private fun TodayCard(
                 )
                 for (l in lines.drop(1)) {
                     Text(
-                        "${l.name} · ${Format.duration(l.workedMs())} · ${l.workRange()}",
+                        "${l.name} · ${Format.worked(l.spanMs())} · ${l.workRange()}",
                         Modifier.padding(top = 2.dp),
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -313,7 +313,7 @@ private fun DayCard(localDate: String, lines: List<DayLocationSummary>, onClick:
                         )
                     }
                     Text(
-                        Format.duration(l.workedMs()),
+                        Format.worked(l.spanMs()),
                         Modifier.padding(start = 8.dp),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary,

@@ -1,5 +1,6 @@
 package us.alumino.worktime.ui
 
+import us.alumino.worktime.schedule.WorkHours
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
@@ -51,6 +52,13 @@ object Format {
         val h = totalMin / 60
         val m = totalMin % 60
         return if (h == 0L) "${m}m" else "${h}h ${m}m"
+    }
+
+    /** "8h 10m", or "9h 30m (+ 1h break)" once a break is deducted (see [WorkHours.breakMs]). */
+    fun worked(spanMs: Long): String {
+        val brk = WorkHours.breakMs(spanMs)
+        val net = duration(spanMs - brk)
+        return if (brk > 0) "$net (+ ${duration(brk)} break)" else net
     }
 
     /** "−62 dBm" (typographic minus). */

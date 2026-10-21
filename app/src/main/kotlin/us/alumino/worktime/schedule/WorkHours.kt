@@ -29,7 +29,17 @@ object WorkHours {
         return t.withMinute(t.minute / 30 * 30).withSecond(0).withNano(0).toInstant().toEpochMilli()
     }
 
-    /** end − start, or 0 when negative. */
-    fun workedMs(firstNominalMs: Long, lastNominalMs: Long, zone: ZoneId = ZoneId.systemDefault()): Long =
+    /** Rounded end − rounded start (break included), or 0 when negative. */
+    fun spanMs(firstNominalMs: Long, lastNominalMs: Long, zone: ZoneId = ZoneId.systemDefault()): Long =
         (endOf(lastNominalMs, zone) - startOf(firstNominalMs, zone)).coerceAtLeast(0)
+
+    /** Unpaid break assumed inside a [spanMs]: one hour once the span reaches nine hours. */
+    fun breakMs(spanMs: Long): Long = if (spanMs >= BREAK_THRESHOLD_MS) BREAK_MS else 0L
+
+    /** Hours worked: [spanMs] minus [breakMs]. */
+    fun workedMs(firstNominalMs: Long, lastNominalMs: Long, zone: ZoneId = ZoneId.systemDefault()): Long =
+        spanMs(firstNominalMs, lastNominalMs, zone).let { it - breakMs(it) }
+
+    const val BREAK_THRESHOLD_MS = 9 * 3_600_000L
+    const val BREAK_MS = 3_600_000L
 }

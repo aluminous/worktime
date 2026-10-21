@@ -193,7 +193,7 @@ private fun LocationCard(st: LocationStats) {
         Column(Modifier.padding(20.dp)) {
             Text(st.name, style = MaterialTheme.typography.labelLarge)
             Text(
-                Format.duration(WorkHours.workedMs(st.firstNominalMs, st.lastNominalMs)),
+                Format.worked(WorkHours.spanMs(st.firstNominalMs, st.lastNominalMs)),
                 style = MaterialTheme.typography.displaySmall,
             )
             Row(Modifier.fillMaxWidth().padding(top = 12.dp)) {

@@ -44,9 +44,20 @@ class WorkHoursTest {
         assertEquals(at(9, 30), end(at(9, 59, 59) + 999))
     }
 
-    @Test fun workedSpan() {
-        assertEquals(10 * 3_600_000L, WorkHours.workedMs(at(8, 59), at(19, 1), zone)) // 09:00 – 19:00
-        assertEquals(9 * 3_600_000L + 1_800_000L, WorkHours.workedMs(at(9, 1), at(19, 0), zone)) // 09:30 – 19:00
+    @Test fun roundedSpan() {
+        assertEquals(10 * 3_600_000L, WorkHours.spanMs(at(8, 59), at(19, 1), zone)) // 09:00 – 19:00
+        assertEquals(9 * 3_600_000L + 1_800_000L, WorkHours.spanMs(at(9, 1), at(19, 0), zone)) // 09:30 – 19:00
+    }
+
+    @Test fun breakDeductedFromNineHours() {
+        val h = 3_600_000L
+        assertEquals(0L, WorkHours.breakMs(8 * h + 1_800_000L))
+        assertEquals(h, WorkHours.breakMs(9 * h))
+        assertEquals(h, WorkHours.breakMs(10 * h + 1_800_000L))
+        // 08:30 – 19:00 = 10h 30m span -> 9h 30m worked.
+        assertEquals(9 * h + 1_800_000L, WorkHours.workedMs(at(8, 30), at(19, 0), zone))
+        // 09:00 – 17:30 = 8h 30m: no break.
+        assertEquals(8 * h + 1_800_000L, WorkHours.workedMs(at(9, 0), at(17, 30), zone))
     }
 
     @Test fun singleMatchIsZero() {
@@ -60,7 +71,7 @@ class WorkHoursTest {
         val last = ZonedDateTime.of(2026, 10, 5, 16, 59, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli()
         assertEquals(ZonedDateTime.of(2026, 10, 5, 7, 30, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli(), start(first))
         assertEquals(ZonedDateTime.of(2026, 10, 5, 16, 30, 0, 0, ZoneOffset.UTC).toInstant().toEpochMilli(), end(last))
-        assertEquals(9 * 3_600_000L, WorkHours.workedMs(first, last, zone))
+        assertEquals(9 * 3_600_000L, WorkHours.spanMs(first, last, zone))
     }
 
     @Test fun halfHourOffsetZoneRoundsOnLocalTime() {
@@ -77,6 +88,6 @@ class WorkHoursTest {
         // Berlin falls back 2026-10-25 03:00 CEST -> 02:00 CET: 01:00 – 05:00 local is 5 real hours.
         val first = at(0, 59, date = "2026-10-25")
         val last = at(5, 1, date = "2026-10-25")
-        assertEquals(5 * 3_600_000L, WorkHours.workedMs(first, last, zone))
+        assertEquals(5 * 3_600_000L, WorkHours.spanMs(first, last, zone))
     }
 }
