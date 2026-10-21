@@ -49,15 +49,22 @@ class WorkHoursTest {
         assertEquals(9 * 3_600_000L + 1_800_000L, WorkHours.spanMs(at(9, 1), at(19, 0), zone)) // 09:30 – 19:00
     }
 
-    @Test fun breakDeductedFromNineHours() {
+    @Test fun breakPerFourHoursOfWork() {
         val h = 3_600_000L
-        assertEquals(0L, WorkHours.breakMs(8 * h + 1_800_000L))
-        assertEquals(h, WorkHours.breakMs(9 * h))
-        assertEquals(h, WorkHours.breakMs(10 * h + 1_800_000L))
+        val m = 60_000L
+        assertEquals(0L, WorkHours.breakMs(3 * h))
+        assertEquals(0L, WorkHours.breakMs(4 * h))
+        assertEquals(15 * m, WorkHours.breakMs(4 * h + 15 * m)) // 4h work, break under way
+        assertEquals(30 * m, WorkHours.breakMs(4 * h + 30 * m)) // 4h work + 30m
+        assertEquals(30 * m, WorkHours.breakMs(8 * h + 30 * m)) // 8h work + 30m
+        assertEquals(45 * m, WorkHours.breakMs(8 * h + 45 * m))
+        assertEquals(h, WorkHours.breakMs(9 * h)) // 8h work + 1h
+        assertEquals(h, WorkHours.breakMs(10 * h + 30 * m)) // 9h 30m work + 1h
+        assertEquals(90 * m, WorkHours.breakMs(13 * h + 30 * m)) // 12h work + 1h 30m
         // 08:30 – 19:00 = 10h 30m span -> 9h 30m worked.
-        assertEquals(9 * h + 1_800_000L, WorkHours.workedMs(at(8, 30), at(19, 0), zone))
-        // 09:00 – 17:30 = 8h 30m: no break.
-        assertEquals(8 * h + 1_800_000L, WorkHours.workedMs(at(9, 0), at(17, 30), zone))
+        assertEquals(9 * h + 30 * m, WorkHours.workedMs(at(8, 30), at(19, 0), zone))
+        // 09:00 – 17:30 = 8h 30m span -> 8h worked.
+        assertEquals(8 * h, WorkHours.workedMs(at(9, 0), at(17, 30), zone))
     }
 
     @Test fun singleMatchIsZero() {

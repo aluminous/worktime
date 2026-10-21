@@ -41,7 +41,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -280,6 +282,7 @@ private fun MapCanvas(
     val order = remember(g, locationOf) { g.nodes.indices.sortedBy { g.nodes[it].bssid in locationOf } }
     val edgeColor = MaterialTheme.colorScheme.onSurfaceVariant
     val ringColor = MaterialTheme.colorScheme.onSurface
+    val haloColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurface)
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
@@ -352,9 +355,23 @@ private fun MapCanvas(
                 drawText(g, topLeft = Offset(c.x - g.size.width / 2f, c.y - g.size.height / 2f))
             }
             if (i == selected) drawCircle(ringColor, radius + 3.dp.toPx(), c, style = Stroke(2.dp.toPx()))
-            if (showLabels) {
-                val text = measurer.measure(node.label(), labelStyle)
-                drawText(text, topLeft = Offset(c.x + radius + 3.dp.toPx(), c.y - text.size.height / 2f))
+            // Designated nodes always carry their location name; others are labelled only when zoomed in.
+            val text = when {
+                loc != null -> measurer.measure(loc.name, labelStyle.copy(color = style?.first ?: labelStyle.color))
+                showLabels -> measurer.measure(node.label(), labelStyle)
+                else -> null
+            }
+            if (text != null) {
+                val topLeft = Offset(c.x + radius + 3.dp.toPx(), c.y - text.size.height / 2f)
+                // Translucent halo keeps labels legible over edges and neighbouring nodes.
+                val pad = 2.dp.toPx()
+                drawRoundRect(
+                    haloColor,
+                    topLeft = Offset(topLeft.x - pad, topLeft.y),
+                    size = Size(text.size.width + 2 * pad, text.size.height.toFloat()),
+                    cornerRadius = CornerRadius(pad * 2),
+                )
+                drawText(text, topLeft = topLeft)
             }
         }
     }

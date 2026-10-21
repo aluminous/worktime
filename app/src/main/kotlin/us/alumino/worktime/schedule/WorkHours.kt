@@ -33,13 +33,21 @@ object WorkHours {
     fun spanMs(firstNominalMs: Long, lastNominalMs: Long, zone: ZoneId = ZoneId.systemDefault()): Long =
         (endOf(lastNominalMs, zone) - startOf(firstNominalMs, zone)).coerceAtLeast(0)
 
-    /** Unpaid break assumed inside a [spanMs]: one hour once the span reaches nine hours. */
-    fun breakMs(spanMs: Long): Long = if (spanMs >= BREAK_THRESHOLD_MS) BREAK_MS else 0L
+    /**
+     * Unpaid break assumed inside a [spanMs]: every [BLOCK_MS] of work needs a [BREAK_MS]
+     * break, so each 4.5 h of span is 4 h work + 30 min break (9 h span = 8 h + 1 h). Inside
+     * a partial block, time beyond its 4 h of work is break until that break is complete.
+     */
+    fun breakMs(spanMs: Long): Long {
+        if (spanMs <= 0) return 0L
+        val fullBlocks = spanMs / (BLOCK_MS + BREAK_MS)
+        return maxOf(fullBlocks * BREAK_MS, spanMs - (fullBlocks + 1) * BLOCK_MS)
+    }
 
     /** Hours worked: [spanMs] minus [breakMs]. */
     fun workedMs(firstNominalMs: Long, lastNominalMs: Long, zone: ZoneId = ZoneId.systemDefault()): Long =
         spanMs(firstNominalMs, lastNominalMs, zone).let { it - breakMs(it) }
 
-    const val BREAK_THRESHOLD_MS = 9 * 3_600_000L
-    const val BREAK_MS = 3_600_000L
+    const val BLOCK_MS = 4 * 3_600_000L
+    const val BREAK_MS = 30 * 60_000L
 }
