@@ -1,152 +1,173 @@
 package us.alumino.worktime.ui
 
+import androidx.annotation.DrawableRes
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.selection.selectable
-import androidx.compose.foundation.selection.selectableGroup
-import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
-import androidx.compose.material3.Checkbox
+import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledTonalButton
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
-import androidx.compose.material3.Switch
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
 import androidx.compose.material3.Text
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextAlign
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import us.alumino.worktime.App
-import us.alumino.worktime.Prefs
+import us.alumino.worktime.R
 import us.alumino.worktime.data.DayLocationSummary
-import us.alumino.worktime.data.LocationWithBssids
-import us.alumino.worktime.schedule.AlarmScheduler
-import us.alumino.worktime.schedule.ScanPattern
 import us.alumino.worktime.scan.SlotScanService
+import us.alumino.worktime.schedule.AlarmScheduler
+import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MainScreen(
     permissions: PermissionState,
     refreshKey: Int,
-    onPermissionsChanged: () -> Unit,
-    onNavigate: (Screen) -> Unit,
+    onOpenSettings: () -> Unit,
+    onOpenLocations: () -> Unit,
     onOpenDay: (String) -> Unit,
 ) {
     val ctx = LocalContext.current
     val prefs = App.instance.prefs
     val dao = App.instance.db.scanEventDao()
     val snapshot by remember { prefs.flow() }.collectAsState(initial = prefs.snapshot())
-    val summaries by remember { dao.daySummaries() }.collectAsState(initial = emptyList())
-    val locations by remember { App.instance.locations.locations() }.collectAsState(initial = emptyList())
+    val summaries by remember { dao.daySummaries() }.collectAsState(initial = null)
+    // Re-read on resume so the screen rolls over at midnight.
+    val today = remember(refreshKey) { LocalDate.now().toString() }
     // One entry per day (newest first, as the query orders it), lines in location sort order.
-    val days = remember(summaries) { summaries.groupBy { it.localDate }.toList() }
+    val days = remember(summaries) { summaries.orEmpty().groupBy { it.localDate } }
+    val history = remember(days, today) { days.filterKeys { it != today }.toList() }
 
-    // Bumped after we (re)schedule so the "Next scan" line re-reads immediately.
-    var scheduleTick by remember { mutableIntStateOf(0) }
-    var nextAlarm by remember { mutableStateOf<Long?>(null) }
-    LaunchedEffect(snapshot, scheduleTick, refreshKey) {
+    var nextAlarm by remember { mutableStateOf(AlarmScheduler.nextScheduled(ctx)) }
+    LaunchedEffect(snapshot, refreshKey) {
         // Re-poll periodically: the service reschedules after each slot run.
         while (true) {
             nextAlarm = AlarmScheduler.nextScheduled(ctx)
             delay(30_000)
         }
     }
-    val reschedule = {
-        AlarmScheduler.ensureNextAlarm(ctx)
-        scheduleTick++
+
+    val snackbar = remember { SnackbarHostState() }
+    val scope = rememberCoroutineScope()
+    val runNow = {
+        val started = SlotScanService.startRunNow(ctx)
+        scope.launch {
+            snackbar.currentSnackbarData?.dismiss()
+            snackbar.showSnackbar(
+                if (started) "Slot run started; results appear in about a minute."
+                else "Can't scan: precise location or location services are off."
+            )
+        }
+        Unit
     }
 
-    Scaffold(topBar = { TopAppBar(title = { Text("WorkTime") }) }) { inner ->
+    Scaffold(
+        topBar = {
+            TopAppBar(
+                title = { Text("WorkTime") },
+                actions = {
+                    IconButton(onClick = onOpenSettings) {
+                        AppIcon(R.drawable.ic_settings, contentDescription = "Settings")
+                    }
+                },
+            )
+        },
+        snackbarHost = { SnackbarHost(snackbar) },
+    ) { inner ->
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
                 start = 16.dp,
                 end = 16.dp,
                 top = inner.calculateTopPadding() + 8.dp,
-                bottom = inner.calculateBottomPadding() + 16.dp,
+                bottom = inner.calculateBottomPadding() + 24.dp,
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            item(key = "status") {
-                StatusCard(
-                    snapshot = snapshot,
-                    locations = locations,
-                    nextAlarm = nextAlarm,
-                    onEnabledChange = {
-                        prefs.enabled = it
-                        reschedule()
-                    },
-                    onAggressiveChange = {
-                        prefs.aggressiveMode = it
-                        reschedule()
-                    },
-                )
-            }
-            item(key = "schedule") {
-                ScheduleCard(
-                    snapshot = snapshot,
-                    onHourChange = { hour, checked ->
-                        prefs.scanHours = if (checked) prefs.scanHours + hour else prefs.scanHours - hour
-                        reschedule()
-                    },
-                    onPatternChange = {
-                        prefs.scanPattern = it
-                        reschedule()
-                    },
-                )
-            }
-            item(key = "perms") {
-                PermissionsCard(permissions, onChanged = onPermissionsChanged)
-            }
-            item(key = "buttons") {
-                FlowRow(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    FilledTonalButton(onClick = { onNavigate(Screen.LOCATIONS) }) { Text("Locations") }
-                    FilledTonalButton(onClick = { SlotScanService.startTestScan(ctx) }) { Text("Test scan") }
-                    FilledTonalButton(onClick = { SlotScanService.startRunNow(ctx) }) { Text("Run slot now") }
-                    FilledTonalButton(onClick = { onNavigate(Screen.LOG) }) { Text("Raw log") }
+            if (!permissions.allRequiredOk) {
+                item(key = "warn-perms") {
+                    WarningCard(
+                        title = "Setup incomplete",
+                        body = "Scans can't run until location access is set up.",
+                        onClick = onOpenSettings,
+                    )
                 }
             }
-            item(key = "days-header") {
-                Text("Days", style = MaterialTheme.typography.titleMedium)
+            if (snapshot.targetCount == 0) {
+                item(key = "warn-targets") {
+                    WarningCard(
+                        title = "No access points",
+                        body = "Add a BSSID to a location so scans have something to match.",
+                        onClick = onOpenLocations,
+                    )
+                }
             }
-            if (days.isEmpty()) {
-                item(key = "days-empty") {
-                    Text(
-                        "No matched scans yet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+            if (snapshot.enabled && snapshot.scanHours.isEmpty()) {
+                item(key = "warn-hours") {
+                    WarningCard(
+                        title = "No scan hours",
+                        body = "Nothing is scheduled. Pick scan hours in Settings.",
+                        onClick = onOpenSettings,
+                    )
+                }
+            }
+            item(key = "today") {
+                TodayCard(
+                    lines = days[today].orEmpty(),
+                    loaded = summaries != null,
+                    enabled = snapshot.enabled,
+                    nextAlarm = nextAlarm,
+                    onClick = { onOpenDay(today) },
+                    onRunNow = runNow,
+                )
+            }
+            item(key = "history-header") {
+                Text(
+                    "History",
+                    Modifier.padding(start = 4.dp, top = 12.dp),
+                    style = MaterialTheme.typography.titleMedium,
+                )
+            }
+            if (summaries != null && history.isEmpty()) {
+                item(key = "history-empty") {
+                    EmptyState(
+                        R.drawable.ic_calendar,
+                        title = "No history yet",
+                        body = "Each day with matched scans gets a card here.",
                     )
                 }
             } else {
-                items(days, key = { it.first }) { (date, lines) ->
+                items(history, key = { it.first }) { (date, lines) ->
                     DayCard(date, lines, onClick = { onOpenDay(date) })
                 }
             }
@@ -155,84 +176,100 @@ fun MainScreen(
 }
 
 @Composable
-private fun StatusCard(
-    snapshot: Prefs.Snapshot,
-    locations: List<LocationWithBssids>,
+private fun WarningCard(title: String, body: String, onClick: () -> Unit) {
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.errorContainer,
+            contentColor = MaterialTheme.colorScheme.onErrorContainer,
+        ),
+    ) {
+        Row(Modifier.padding(16.dp), verticalAlignment = Alignment.CenterVertically) {
+            AppIcon(R.drawable.ic_warning, contentDescription = null)
+            Spacer(Modifier.width(16.dp))
+            Column(Modifier.weight(1f)) {
+                Text(title, style = MaterialTheme.typography.titleSmall)
+                Text(body, style = MaterialTheme.typography.bodyMedium)
+            }
+            Spacer(Modifier.width(8.dp))
+            AppIcon(R.drawable.ic_chevron_right, contentDescription = null)
+        }
+    }
+}
+
+/** Today at a glance: time per location, tracking status, and "Run now". */
+@Composable
+private fun TodayCard(
+    lines: List<DayLocationSummary>,
+    loaded: Boolean,
+    enabled: Boolean,
     nextAlarm: Long?,
-    onEnabledChange: (Boolean) -> Unit,
-    onAggressiveChange: (Boolean) -> Unit,
+    onClick: () -> Unit,
+    onRunNow: () -> Unit,
 ) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            SwitchRow("Tracking enabled", snapshot.enabled, onEnabledChange)
-            if (snapshot.targetCount == 0) {
+    val dim = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.7f)
+    Card(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+    ) {
+        Column(Modifier.padding(20.dp)) {
+            Text("Today", style = MaterialTheme.typography.labelLarge, color = dim)
+            val first = lines.firstOrNull()
+            if (!loaded) {
+                // Same height as the duration line, so the card doesn't jump once data arrives.
+                Text("", style = MaterialTheme.typography.displaySmall)
+            } else if (first == null) {
                 Text(
-                    "⚠ No location has a BSSID",
-                    color = MaterialTheme.colorScheme.error,
-                    style = MaterialTheme.typography.bodyMedium,
+                    "No time logged yet",
+                    Modifier.padding(top = 4.dp),
+                    style = MaterialTheme.typography.headlineSmall,
                 )
             } else {
                 Text(
-                    "Locations: " + locations.joinToString(", ") { "${it.location.name} (${it.bssids.size})" },
-                    style = MaterialTheme.typography.bodyMedium,
+                    Format.duration(first.lastMs - first.firstMs),
+                    style = MaterialTheme.typography.displaySmall,
                 )
-            }
-            Text("Next scan: ${Format.next(nextAlarm)}", style = MaterialTheme.typography.bodyMedium)
-            SwitchRow("Aggressive wake (alarm-clock mode)", snapshot.aggressiveMode, onAggressiveChange)
-        }
-    }
-}
-
-/** Scan hours (one checkbox per hour; H = slots H:00 and H:30) and scan pattern. */
-@Composable
-private fun ScheduleCard(
-    snapshot: Prefs.Snapshot,
-    onHourChange: (Int, Boolean) -> Unit,
-    onPatternChange: (ScanPattern) -> Unit,
-) {
-    Card(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Text("Scan hours (Mon–Fri, :00 and :30)", style = MaterialTheme.typography.titleSmall)
-            if (snapshot.scanHours.isEmpty()) {
                 Text(
-                    "⚠ No hours selected; nothing is scheduled",
-                    color = MaterialTheme.colorScheme.error,
+                    "${first.name} · ${Format.range(first.firstMs, first.lastMs)} · ${Format.slots(first.slotCount)}",
                     style = MaterialTheme.typography.bodyMedium,
                 )
-            }
-            for (row in (0..23).chunked(6)) {
-                Row(Modifier.fillMaxWidth()) {
-                    for (hour in row) {
-                        val checked = hour in snapshot.scanHours
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .toggleable(checked, role = Role.Checkbox) { onHourChange(hour, it) },
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                        ) {
-                            Checkbox(checked = checked, onCheckedChange = null)
-                            Text("%02d".format(hour), style = MaterialTheme.typography.bodySmall)
-                        }
-                    }
+                for (l in lines.drop(1)) {
+                    Text(
+                        "${l.name} · ${Format.duration(l.lastMs - l.firstMs)} · " +
+                            Format.range(l.firstMs, l.lastMs),
+                        Modifier.padding(top = 2.dp),
+                        style = MaterialTheme.typography.bodyMedium,
+                    )
                 }
             }
-            Text("Scan pattern", style = MaterialTheme.typography.titleSmall)
-            Column(Modifier.selectableGroup()) {
-                for (pattern in ScanPattern.entries) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .selectable(
-                                selected = pattern == snapshot.scanPattern,
-                                role = Role.RadioButton,
-                            ) { onPatternChange(pattern) }
-                            .padding(vertical = 4.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        RadioButton(selected = pattern == snapshot.scanPattern, onClick = null)
-                        Spacer(Modifier.width(8.dp))
-                        Text(pattern.label, style = MaterialTheme.typography.bodyLarge)
-                    }
+            HorizontalDivider(
+                Modifier.padding(vertical = 16.dp),
+                color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.12f),
+            )
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                StatusLine(
+                    icon = if (enabled) R.drawable.ic_schedule else R.drawable.ic_pause,
+                    text = when {
+                        !enabled -> "Tracking paused"
+                        nextAlarm == null -> "No scan scheduled"
+                        else -> "Next scan ${Format.next(nextAlarm)}"
+                    },
+                    color = if (enabled && nextAlarm != null) Color.Unspecified else dim,
+                    modifier = Modifier.weight(1f),
+                )
+                FilledTonalButton(
+                    onClick = onRunNow,
+                    contentPadding = ButtonDefaults.ButtonWithIconContentPadding,
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surface,
+                        contentColor = MaterialTheme.colorScheme.primary,
+                    ),
+                ) {
+                    AppIcon(R.drawable.ic_play, contentDescription = null, size = ButtonDefaults.IconSize)
+                    Spacer(Modifier.size(ButtonDefaults.IconSpacing))
+                    Text("Run now")
                 }
             }
         }
@@ -240,11 +277,11 @@ private fun ScheduleCard(
 }
 
 @Composable
-private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Text(label, Modifier.weight(1f), style = MaterialTheme.typography.bodyLarge)
+private fun StatusLine(@DrawableRes icon: Int, text: String, color: Color, modifier: Modifier = Modifier) {
+    Row(modifier, verticalAlignment = Alignment.CenterVertically) {
+        AppIcon(icon, contentDescription = null, size = 18.dp)
         Spacer(Modifier.width(8.dp))
-        Switch(checked = checked, onCheckedChange = onChange)
+        Text(text, style = MaterialTheme.typography.bodyMedium, color = color)
     }
 }
 
@@ -252,28 +289,23 @@ private fun SwitchRow(label: String, checked: Boolean, onChange: (Boolean) -> Un
 private fun DayCard(localDate: String, lines: List<DayLocationSummary>, onClick: () -> Unit) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     Card(onClick = onClick, modifier = Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            Text(Format.day(localDate), style = MaterialTheme.typography.titleSmall)
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(Format.day(localDate), style = MaterialTheme.typography.titleMedium)
             for (l in lines) {
                 Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                    Text(l.name, Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        Format.range(l.firstMs, l.lastMs),
-                        Modifier.padding(start = 8.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                    )
+                    Column(Modifier.weight(1f)) {
+                        Text(l.name, style = MaterialTheme.typography.bodyLarge)
+                        Text(
+                            Format.range(l.firstMs, l.lastMs) + " · " + Format.slots(l.slotCount),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = dim,
+                        )
+                    }
                     Text(
                         Format.duration(l.lastMs - l.firstMs),
-                        Modifier.width(64.dp).padding(start = 8.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        textAlign = TextAlign.End,
-                    )
-                    Text(
-                        Format.slots(l.slotCount),
-                        Modifier.width(72.dp).padding(start = 8.dp),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = dim,
-                        textAlign = TextAlign.End,
+                        Modifier.padding(start = 8.dp),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.primary,
                     )
                 }
             }

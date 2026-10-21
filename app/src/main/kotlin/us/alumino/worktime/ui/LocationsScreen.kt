@@ -1,25 +1,24 @@
 package us.alumino.worktime.ui
 
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
-import androidx.compose.material3.FilledTonalButton
-import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.ExtendedFloatingActionButton
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
@@ -43,6 +42,7 @@ import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.launch
 import us.alumino.worktime.App
+import us.alumino.worktime.R
 import us.alumino.worktime.data.Location
 import us.alumino.worktime.data.LocationWithBssids
 
@@ -61,31 +61,32 @@ fun LocationsScreen(onOpen: (Long) -> Unit, onBack: () -> Unit) {
         topBar = {
             TopAppBar(
                 title = { Text("Locations") },
-                navigationIcon = {
-                    IconButton(onClick = onBack) {
-                        Text("←", style = MaterialTheme.typography.titleLarge)
-                    }
-                },
+                navigationIcon = { BackButton(onBack) },
             )
-        }
+        },
+        floatingActionButton = {
+            ExtendedFloatingActionButton(
+                onClick = { adding = true },
+                icon = { AppIcon(R.drawable.ic_add, contentDescription = null) },
+                text = { Text("Add location") },
+            )
+        },
     ) { inner ->
         LazyColumn(
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
                 top = inner.calculateTopPadding() + 8.dp,
-                bottom = inner.calculateBottomPadding() + 16.dp,
+                // Room for the FAB over the last row.
+                bottom = inner.calculateBottomPadding() + 96.dp,
             ),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             val list = locations ?: return@LazyColumn
             if (list.isEmpty()) {
                 item(key = "empty") {
-                    Text(
-                        "No locations yet.",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    EmptyState(
+                        R.drawable.ic_location,
+                        title = "No locations yet",
+                        body = "Add a location, then pick its Wi-Fi access points from a scan.",
                     )
                 }
             }
@@ -96,9 +97,6 @@ fun LocationsScreen(onOpen: (Long) -> Unit, onBack: () -> Unit) {
                     onRename = { renaming = l.location },
                     onDelete = { deleting = l },
                 )
-            }
-            item(key = "add") {
-                FilledTonalButton(onClick = { adding = true }) { Text("Add location") }
             }
         }
     }
@@ -157,32 +155,42 @@ private fun LocationRow(
     onRename: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val dim = MaterialTheme.colorScheme.onSurfaceVariant
     var menuOpen by remember { mutableStateOf(false) }
-    Column(Modifier.fillMaxWidth()) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .clickable(onClick = onClick)
-                .padding(vertical = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Column(Modifier.weight(1f)) {
-                Text(l.location.name, style = MaterialTheme.typography.bodyLarge)
-                Text(
-                    Format.bssids(l.bssids.size) + " · " +
-                        (l.location.minRssi?.let { "min " + Format.dbm(it) } ?: "no threshold"),
-                    style = MaterialTheme.typography.bodySmall,
-                    color = if (l.bssids.isEmpty()) MaterialTheme.colorScheme.error else dim,
+    val empty = l.bssids.isEmpty()
+    ListItem(
+        headlineContent = { Text(l.location.name) },
+        supportingContent = {
+            Text(
+                if (empty) "No BSSIDs yet"
+                else Format.bssids(l.bssids.size) + " · " +
+                    (l.location.minRssi?.let { "min " + Format.dbm(it) } ?: "no signal threshold"),
+                color = if (empty) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        },
+        leadingContent = {
+            Box(
+                Modifier
+                    .size(40.dp)
+                    .background(MaterialTheme.colorScheme.secondaryContainer, CircleShape),
+                contentAlignment = Alignment.Center,
+            ) {
+                AppIcon(
+                    R.drawable.ic_location,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSecondaryContainer,
+                    size = 20.dp,
                 )
             }
+        },
+        trailingContent = {
             Box {
                 IconButton(onClick = { menuOpen = true }) {
-                    Text("⋮", style = MaterialTheme.typography.titleLarge)
+                    AppIcon(R.drawable.ic_more_vert, contentDescription = "More options")
                 }
                 DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
                     DropdownMenuItem(
                         text = { Text("Rename") },
+                        leadingIcon = { AppIcon(R.drawable.ic_edit, contentDescription = null) },
                         onClick = {
                             menuOpen = false
                             onRename()
@@ -190,6 +198,13 @@ private fun LocationRow(
                     )
                     DropdownMenuItem(
                         text = { Text("Delete", color = MaterialTheme.colorScheme.error) },
+                        leadingIcon = {
+                            AppIcon(
+                                R.drawable.ic_delete,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.error,
+                            )
+                        },
                         onClick = {
                             menuOpen = false
                             onDelete()
@@ -197,9 +212,9 @@ private fun LocationRow(
                     )
                 }
             }
-        }
-        HorizontalDivider(Modifier.padding(top = 4.dp))
-    }
+        },
+        modifier = Modifier.clickable(onClick = onClick),
+    )
 }
 
 @Composable
