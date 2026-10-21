@@ -32,8 +32,22 @@ class MapLayout(
 }
 
 /**
+ * Per-component layouts in local metres (each component's top-left at 0, 0), before
+ * packing. Kept by the screen so a new viewport aspect only re-runs [Layout.pack].
+ */
+class SolvedLayout internal constructor(
+    val graph: CoGraph,
+    /** One entry per [CoGraph.components] entry; null for singletons. */
+    internal val parts: List<Part?>,
+    val stress: Double,
+    val iterations: Int,
+) {
+    internal class Part(val members: List<Int>, val xs: DoubleArray, val ys: DoubleArray, val width: Double, val height: Double)
+}
+
+/**
  * Stress-model layout (Gansner, Koren, North 2004) of each connected component,
- * then shelf packing of the components.
+ * then shelf packing of the components to a viewport aspect.
  *
  * Target distances are shortest paths over edge [Edge.distance], weighted
  * w = conf / d²: the 1/d² factor makes near pairs dominate, so local structure is
@@ -57,8 +71,12 @@ object Layout {
     private const val POWER_STEPS = 300
     private const val GOLDEN_ANGLE = 2.399963229728653
 
-    fun compute(graph: CoGraph, previous: Map<String, Point> = emptyMap()): MapLayout {
-        val points = FloatArray(graph.nodes.size * 2)
+    /** [solve] then [pack]; [aspect] is the viewport's width / height. */
+    fun compute(graph: CoGraph, previous: Map<String, Point> = emptyMap(), aspect: Double = 1.0): MapLayout =
+        pack(solve(graph, previous), aspect)
+
+    /** The stress solve of every component (the expensive part). */
+    fun solve(graph: CoGraph, previous: Map<String, Point> = emptyMap()): SolvedLayout {
         val solved = graph.components.map { comp ->
             if (comp.size == 1) null else Component(graph, comp).also { it.solve(previous) }
         }
@@ -70,22 +88,31 @@ object Layout {
             norm += c.norm
             iterations = max(iterations, c.iterations)
         }
-        val boxes = pack(graph, solved, points)
-        return MapLayout(points, boxes, if (norm > 0) raw / norm else 0.0, iterations)
+        return SolvedLayout(graph, solved.map { it?.part() }, if (norm > 0) raw / norm else 0.0, iterations)
     }
 
-    /** Shelf packing, largest component first; singletons in a final row of dots. */
-    private fun pack(graph: CoGraph, solved: List<Component?>, out: FloatArray): List<Rect> {
-        val multi = solved.filterNotNull()
-        val area = multi.sumOf { (it.width + GAP_M) * (it.height + GAP_M) }
-        val rowWidth = max(multi.maxOfOrNull { it.width } ?: 0.0, sqrt(area))
-            .coerceAtLeast(SINGLETON_SPACING_M * 10)
+    /**
+     * Shelf packing, largest component first; singletons in a final row of dots.
+     * The row width is chosen so the packed box roughly has the viewport's [aspect]
+     * (width / height): for total box area A, a W × H box with W / H = aspect has
+     * W = sqrt(A · aspect). Never narrower than the widest component.
+     */
+    fun pack(solved: SolvedLayout, aspect: Double): MapLayout {
+        val graph = solved.graph
+        val out = FloatArray(graph.nodes.size * 2)
+        val parts = solved.parts
+        val multi = parts.filterNotNull()
+        val singles = parts.count { it == null }
+        val area = multi.sumOf { (it.width + GAP_M) * (it.height + GAP_M) } +
+            singles * SINGLETON_SPACING_M * SINGLETON_SPACING_M
+        val a = if (aspect.isFinite() && aspect > 0) aspect else 1.0
+        val rowWidth = max(multi.maxOfOrNull { it.width } ?: 0.0, sqrt(area * a))
         var x = 0.0
         var y = 0.0
         var rowHeight = 0.0
         val boxes = ArrayList<Rect>(graph.components.size)
         val singletons = ArrayList<Int>()
-        for ((k, c) in solved.withIndex()) {
+        for ((k, c) in parts.withIndex()) {
             if (c == null) {
                 singletons += k
                 boxes += Rect(0f, 0f, 0f, 0f) // filled in below
@@ -96,7 +123,10 @@ object Layout {
                 y += rowHeight + GAP_M
                 rowHeight = 0.0
             }
-            c.writeTo(out, x, y)
+            for (i in c.members.indices) {
+                out[2 * c.members[i]] = (c.xs[i] + x).toFloat()
+                out[2 * c.members[i] + 1] = (c.ys[i] + y).toFloat()
+            }
             boxes += Rect(x.toFloat(), y.toFloat(), (x + c.width).toFloat(), (y + c.height).toFloat())
             x += c.width + GAP_M
             rowHeight = max(rowHeight, c.height)
@@ -116,7 +146,7 @@ object Layout {
                 x += SINGLETON_SPACING_M
             }
         }
-        return boxes
+        return MapLayout(out, boxes, solved.stress, solved.iterations)
     }
 
     /** One connected component with ≥ 2 nodes, in local indices 0 until n. */
@@ -408,12 +438,7 @@ object Layout {
 
         private fun dist(i: Int, j: Int) = hypot(xs[i] - xs[j], ys[i] - ys[j])
 
-        /** Writes positions offset by ([ox], [oy]) into the global points array. */
-        fun writeTo(out: FloatArray, ox: Double, oy: Double) {
-            for (i in 0 until n) {
-                out[2 * members[i]] = (xs[i] + ox).toFloat()
-                out[2 * members[i] + 1] = (ys[i] + oy).toFloat()
-            }
-        }
+        /** The solved local positions (copies; the solver state can go). */
+        fun part() = SolvedLayout.Part(members, xs.copyOf(), ys.copyOf(), width, height)
     }
 }

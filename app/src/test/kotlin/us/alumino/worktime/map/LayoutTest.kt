@@ -61,7 +61,10 @@ class LayoutTest {
             Triple(0, 1, 5.0), Triple(1, 2, 5.0), Triple(0, 2, 5.0), Triple(2, 3, 5.0),
             Triple(4, 5, 2.0), Triple(5, 6, 2.0),
         )
-        val l = Layout.compute(g)
+        for (aspect in listOf(0.3, 1.0, 3.0)) assertNoOverlap(g, Layout.compute(g, aspect = aspect))
+    }
+
+    private fun assertNoOverlap(g: CoGraph, l: MapLayout) {
         assertEquals(g.components.size, l.boxes.size)
         for (i in l.boxes.indices) for (j in i + 1 until l.boxes.size) {
             val a = l.boxes[i]
@@ -79,7 +82,31 @@ class LayoutTest {
     @Test
     fun deterministic() {
         val g = graph(6, Triple(0, 1, 2.0), Triple(1, 2, 3.0), Triple(2, 3, 2.0), Triple(3, 4, 4.0), Triple(4, 5, 1.0), Triple(0, 5, 3.0))
-        assertArrayEquals(Layout.compute(g).points, Layout.compute(g).points, 0f)
+        assertArrayEquals(Layout.compute(g, aspect = 0.5).points, Layout.compute(g, aspect = 0.5).points, 0f)
+        // Re-packing a cached solve gives the same result as a full compute.
+        val solved = Layout.solve(g)
+        assertArrayEquals(Layout.compute(g, aspect = 0.5).points, Layout.pack(solved, 0.5).points, 0f)
+    }
+
+    /** [count] square 10 × 10 m components (4-cycles of 10 m edges). */
+    private fun squares(count: Int): CoGraph {
+        val edges = (0 until count).flatMap { k ->
+            val b = 4 * k
+            listOf(Triple(b, b + 1, 10.0), Triple(b + 1, b + 2, 10.0), Triple(b + 2, b + 3, 10.0), Triple(b + 3, b, 10.0))
+        }
+        return graph(4 * count, *edges.toTypedArray())
+    }
+
+    private fun MapLayout.extent(): Pair<Float, Float> =
+        (boxes.maxOf { it.right } - boxes.minOf { it.left }) to (boxes.maxOf { it.bottom } - boxes.minOf { it.top })
+
+    @Test
+    fun packingFollowsViewportAspect() {
+        val g = squares(6)
+        val (tw, th) = Layout.compute(g, aspect = 0.5).extent()
+        assertTrue("portrait packing $tw × $th", th > tw)
+        val (ww, wh) = Layout.compute(g, aspect = 2.0).extent()
+        assertTrue("landscape packing $ww × $wh", ww > wh)
     }
 
     @Test

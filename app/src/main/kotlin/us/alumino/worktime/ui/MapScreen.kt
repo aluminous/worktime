@@ -66,13 +66,14 @@ import us.alumino.worktime.map.CoGraph
 import us.alumino.worktime.map.Cooccurrence
 import us.alumino.worktime.map.Layout
 import us.alumino.worktime.map.LayoutStore
-import us.alumino.worktime.map.MapLayout
 import us.alumino.worktime.map.Node
+import us.alumino.worktime.map.SolvedLayout
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 
-private class MapData(val graph: CoGraph, val layout: MapLayout)
+/** The graph and its per-component layouts; packing to the canvas happens in [MapCanvas]. */
+private class MapData(val graph: CoGraph, val solved: SolvedLayout)
 
 /** SSID, or the last 5 hex chars of the BSSID for hidden networks. */
 private fun Node.label(): String = ssid.ifEmpty { bssid.takeLast(5) }
@@ -105,9 +106,10 @@ fun MapScreen(onBack: () -> Unit) {
             // O(k²) pairs per scan and O(n²) per layout iteration: keep it off the main thread.
             data = withContext(Dispatchers.Default) {
                 val graph = Cooccurrence.build(rows)
-                val layout = Layout.compute(graph, store.load())
-                store.save(graph, layout)
-                MapData(graph, layout)
+                val solved = Layout.solve(graph, store.load())
+                // Stored positions only matter within a component, so any packing will do.
+                store.save(graph, Layout.pack(solved, 1.0))
+                MapData(graph, solved)
             }
             failed = false
         } catch (e: CancellationException) {
@@ -198,7 +200,7 @@ private fun Summary(d: MapData, loading: Boolean) {
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(
-            "stress %.3f · %d iterations".format(d.layout.stress, d.layout.iterations),
+            "stress %.3f · %d iterations".format(d.solved.stress, d.solved.iterations),
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
@@ -243,14 +245,16 @@ private fun MapCanvas(
     modifier: Modifier = Modifier,
 ) {
     val g = d.graph
-    val l = d.layout
     var size by remember { mutableStateOf(IntSize.Zero) }
+    // Packed to the canvas shape; only this cheap step re-runs on rotation or fold.
+    val aspect = if (size.width > 0 && size.height > 0) size.width.toDouble() / size.height else 1.0
+    val l = remember(d, aspect) { Layout.pack(d.solved, aspect) }
     // screen = offset + world * scale (px per metre).
     var scale by remember { mutableFloatStateOf(0f) }
     var fitScale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
 
-    LaunchedEffect(d, size) {
+    LaunchedEffect(l, size) {
         if (size == IntSize.Zero || g.nodes.isEmpty()) return@LaunchedEffect
         var minX = Float.MAX_VALUE
         var minY = Float.MAX_VALUE
@@ -297,7 +301,7 @@ private fun MapCanvas(
     Canvas(
         modifier
             .onSizeChanged { size = it }
-            .pointerInput(d) {
+            .pointerInput(l) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
                     val next = (scale * zoom).coerceIn(fitScale * 0.5f, fitScale * 50f)
                     val z = next / scale
@@ -305,7 +309,7 @@ private fun MapCanvas(
                     scale = next
                 }
             }
-            .pointerInput(d) {
+            .pointerInput(l) {
                 detectTapGestures { pos ->
                     val limit = 24.dp.toPx()
                     var best = -1
