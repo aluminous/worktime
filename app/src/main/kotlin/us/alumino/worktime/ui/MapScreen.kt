@@ -77,8 +77,8 @@ import kotlin.math.min
 /** The graph and its per-component layouts; packing to the canvas happens in [MapCanvas]. */
 private class MapData(val graph: CoGraph, val solved: SolvedLayout)
 
-/** SSID, or the last 5 hex chars of the BSSID for hidden networks. */
-private fun Node.label(): String = ssid.ifEmpty { bssid.takeLast(5) }
+/** SSID, or the last three octets of the BSSID ("dd:69:ed") for hidden networks. */
+private fun Node.label(): String = ssid.ifEmpty { bssid.takeLast(8) }
 
 /** Zoom (relative to fit-to-screen) at which node labels appear. */
 private const val LABEL_ZOOM = 2f
