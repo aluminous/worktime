@@ -1,6 +1,10 @@
 package us.alumino.worktime.ui
 
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -13,7 +17,10 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.selection.toggleable
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.Button
@@ -41,6 +48,8 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontFamily
@@ -55,6 +64,7 @@ import kotlinx.coroutines.sync.withLock
 import us.alumino.worktime.App
 import us.alumino.worktime.R
 import us.alumino.worktime.data.BssidStats
+import us.alumino.worktime.data.Location
 import us.alumino.worktime.data.LocationWithBssids
 import us.alumino.worktime.data.Sightings
 import us.alumino.worktime.scan.WifiScanner
@@ -113,9 +123,9 @@ private fun LocationEditor(
     val scope = rememberCoroutineScope()
     val id = current.location.id
     val designated = remember(current) { current.bssids.map { it.bssid }.toSet() }
-    // bssid -> names of the other locations that already use it.
+    // bssid -> the other locations that already use it.
     val elsewhere = remember(others) {
-        others.flatMap { o -> o.bssids.map { it.bssid to o.location.name } }
+        others.flatMap { o -> o.bssids.map { it.bssid to o.location } }
             .groupBy({ it.first }, { it.second })
     }
 
@@ -151,6 +161,14 @@ private fun LocationEditor(
         }
     }
 
+    fun setColor(argb: Int) {
+        scope.launch { writeLock.withLock { repo.setColor(id, argb) } }
+    }
+
+    fun setIcon(symbol: String) {
+        scope.launch { writeLock.withLock { repo.setIcon(id, symbol) } }
+    }
+
     fun addManual() {
         val b = manual.trim().lowercase()
         if (BSSID_RE.matches(b)) {
@@ -184,6 +202,10 @@ private fun LocationEditor(
         modifier = Modifier.fillMaxSize(),
         contentPadding = contentPadding,
     ) {
+        item(key = "appearance-header") { SectionHeader("Appearance") }
+        item(key = "appearance") {
+            Appearance(current.location, onColor = ::setColor, onIcon = ::setIcon, modifier = gutter)
+        }
         item(key = "designated-header") { SectionHeader("Access points") }
         if (designated.isEmpty()) {
             item(key = "designated-empty") {
@@ -359,7 +381,7 @@ private fun Hint(text: String) {
 private fun NetworkRow(
     n: WifiScanner.Network,
     checked: Boolean,
-    otherLocations: List<String>,
+    otherLocations: List<Location>,
     stats: BssidStats?,
     totalSlots: Int,
     onToggle: (Boolean) -> Unit,
@@ -381,11 +403,19 @@ private fun NetworkRow(
                     )
                 }
                 if (otherLocations.isNotEmpty()) {
-                    Text(
-                        "Also in " + otherLocations.joinToString(", "),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.tertiary,
-                    )
+                    FlowRow(
+                        Modifier.padding(top = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Also in",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.tertiary,
+                        )
+                        otherLocations.forEach { LocationChip(it) }
+                    }
                 }
             }
         },
@@ -393,4 +423,61 @@ private fun NetworkRow(
         trailingContent = { RssiReading(n.rssi) },
         modifier = Modifier.toggleable(checked, role = Role.Checkbox, onValueChange = onToggle),
     )
+}
+
+/** Preview chip, colour swatches and icon grid; taps write through immediately. */
+@Composable
+private fun Appearance(
+    location: Location,
+    onColor: (Int) -> Unit,
+    onIcon: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val outline = MaterialTheme.colorScheme.onSurface
+    val label = MaterialTheme.typography.labelMedium
+    val dim = MaterialTheme.colorScheme.onSurfaceVariant
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        LocationChip(location, size = ChipSize.Medium)
+        Text("Colour", Modifier.padding(top = 8.dp), style = label, color = dim)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            LocationStyle.PALETTE.forEach { c ->
+                val selected = c == location.color
+                // Selected swatch: a ring with a gap, so it reads on any fill.
+                Box(
+                    Modifier
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .then(if (selected) Modifier.border(2.dp, outline, CircleShape) else Modifier)
+                        .selectable(selected, role = Role.RadioButton) { onColor(c) }
+                        .padding(if (selected) 5.dp else 2.dp)
+                        .background(Color(c), CircleShape),
+                )
+            }
+        }
+        Text("Icon", Modifier.padding(top = 8.dp), style = label, color = dim)
+        FlowRow(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
+        ) {
+            LocationStyle.ICONS.forEach { symbol ->
+                val selected = symbol == location.icon
+                Box(
+                    Modifier
+                        .size(44.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .then(
+                            if (selected) Modifier.border(2.dp, outline, RoundedCornerShape(12.dp))
+                            else Modifier
+                        )
+                        .selectable(selected, role = Role.RadioButton) { onIcon(symbol) },
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(symbol, style = MaterialTheme.typography.titleLarge)
+                }
+            }
+        }
+    }
 }

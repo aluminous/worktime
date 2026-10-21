@@ -35,6 +35,7 @@ import kotlinx.coroutines.launch
 import us.alumino.worktime.App
 import us.alumino.worktime.R
 import us.alumino.worktime.data.EventWithMatches
+import us.alumino.worktime.data.Location
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -43,7 +44,7 @@ fun LogScreen(onBack: () -> Unit) {
     val loaded by remember { dao.recent(500) }.collectAsState(initial = null)
     val events = loaded.orEmpty()
     val locations by remember { App.instance.locations.locations() }.collectAsState(initial = emptyList())
-    // id -> Location, for labelling matches by name in sort order.
+    // id -> Location, for labelling matches (dot + name) in sort order.
     val byId = remember(locations) { locations.associate { it.location.id to it.location } }
     val scope = rememberCoroutineScope()
     var confirmClear by remember { mutableStateOf(false) }
@@ -81,11 +82,11 @@ fun LogScreen(onBack: () -> Unit) {
                 }
             }
             items(events, key = { it.event.id }) { em ->
-                val names = em.matches
+                val matched = em.matches
                     .sortedWith(compareBy({ byId[it.locationId]?.sortOrder ?: Int.MAX_VALUE }, { it.locationId }))
-                    .map { byId[it.locationId]?.name ?: "#${it.locationId}" }
+                    .map { byId[it.locationId] ?: Location(it.locationId, "#${it.locationId}", null, Int.MAX_VALUE) }
                     .distinct()
-                EventRow(em, names)
+                EventRow(em, matched)
             }
         }
     }
@@ -109,7 +110,7 @@ fun LogScreen(onBack: () -> Unit) {
 }
 
 @Composable
-private fun EventRow(em: EventWithMatches, matchedNames: List<String>) {
+private fun EventRow(em: EventWithMatches, matched: List<Location>) {
     val e = em.event
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     Column(Modifier.fillMaxWidth()) {
@@ -121,14 +122,13 @@ private fun EventRow(em: EventWithMatches, matchedNames: List<String>) {
                 style = MaterialTheme.typography.bodyMedium,
             )
             val tint = if (e.matched) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error
-            Text(
-                listOfNotNull(
-                    if (e.matched) "✓" else "✗",
-                    matchedNames.joinToString(", ").ifEmpty { null },
-                ).joinToString(" "),
-                color = tint,
-                style = MaterialTheme.typography.bodyMedium,
-            )
+            Text(if (e.matched) "✓" else "✗", color = tint, style = MaterialTheme.typography.bodyMedium)
+            for (l in matched) {
+                Spacer(Modifier.width(6.dp))
+                LocationDot(l)
+                Spacer(Modifier.width(4.dp))
+                Text(l.name, color = tint, style = MaterialTheme.typography.bodyMedium)
+            }
             e.rssi?.let {
                 Spacer(Modifier.width(6.dp))
                 RssiReading(it, color = tint)

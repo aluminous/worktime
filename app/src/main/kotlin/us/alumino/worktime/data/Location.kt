@@ -1,5 +1,6 @@
 package us.alumino.worktime.data
 
+import androidx.room.ColumnInfo
 import androidx.room.Embedded
 import androidx.room.Entity
 import androidx.room.ForeignKey
@@ -7,13 +8,19 @@ import androidx.room.Index
 import androidx.room.PrimaryKey
 import androidx.room.Relation
 
-/** A named place (Work, Home, ...). [minRssi] (dBm) is an optional match threshold. */
+/**
+ * A named place (Work, Home, ...). [minRssi] (dBm) is an optional match threshold.
+ * [color] (ARGB) and [icon] (one Unicode symbol) style its chip; 0 / "" until
+ * [LocationRepository] assigns them (see us.alumino.worktime.ui.LocationStyle).
+ */
 @Entity(tableName = "location")
 data class Location(
     @PrimaryKey(autoGenerate = true) val id: Long = 0,
     val name: String,
     val minRssi: Int?,
     val sortOrder: Int,
+    @ColumnInfo(defaultValue = "0") val color: Int = 0,
+    @ColumnInfo(defaultValue = "") val icon: String = "",
 )
 
 /** One designated BSSID (lowercase) of a location. */

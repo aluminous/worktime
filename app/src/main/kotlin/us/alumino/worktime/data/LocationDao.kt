@@ -33,6 +33,20 @@ interface LocationDao {
     @Query("UPDATE location SET minRssi = :minRssi WHERE id = :id")
     suspend fun setMinRssi(id: Long, minRssi: Int?)
 
+    @Query("UPDATE location SET color = :color WHERE id = :id")
+    suspend fun setColor(id: Long, color: Int)
+
+    @Query("UPDATE location SET icon = :icon WHERE id = :id")
+    suspend fun setIcon(id: Long, icon: String)
+
+    /** Colours in use, for picking a fresh one. */
+    @Query("SELECT color FROM location")
+    suspend fun colors(): List<Int>
+
+    /** Locations still missing a colour or icon (new after the v3 -> v4 migration). */
+    @Query("SELECT * FROM location WHERE color = 0 OR icon = ''")
+    suspend fun unstyled(): List<Location>
+
     /** Cascades to the location's BSSIDs and scan matches. */
     @Query("DELETE FROM location WHERE id = :id")
     suspend fun delete(id: Long)

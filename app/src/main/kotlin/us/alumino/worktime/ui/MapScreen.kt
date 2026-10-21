@@ -9,6 +9,7 @@ import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -46,6 +47,8 @@ import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
@@ -56,6 +59,7 @@ import kotlinx.coroutines.withContext
 import us.alumino.worktime.App
 import us.alumino.worktime.R
 import us.alumino.worktime.TAG
+import us.alumino.worktime.data.Location
 import us.alumino.worktime.data.LocationWithBssids
 import us.alumino.worktime.data.Sightings
 import us.alumino.worktime.map.CoGraph
@@ -115,15 +119,13 @@ fun MapScreen(onBack: () -> Unit) {
         loading = false
     }
 
-    val palette = locationPalette()
-    // First (by sortOrder) location that designates each BSSID.
+    // First (by sortOrder) location that designates each BSSID; its colour fills the node.
     val locationOf = remember(locations) {
-        buildMap<String, Int> {
-            locations.forEachIndexed { i, l -> l.bssids.forEach { putIfAbsent(it.bssid, i) } }
+        buildMap<String, Location> {
+            locations.forEach { l -> l.bssids.forEach { putIfAbsent(it.bssid, l.location) } }
         }
     }
     val other = MaterialTheme.colorScheme.outline
-    val colorOf = { bssid: String -> locationOf[bssid]?.let { palette[it % palette.size] } ?: other }
 
     Scaffold(
         topBar = {
@@ -162,10 +164,11 @@ fun MapScreen(onBack: () -> Unit) {
                 )
                 else -> {
                     Summary(d, loading)
-                    Legend(locations, palette, other)
+                    Legend(locations, other)
                     MapCanvas(
                         d,
-                        colorOf = colorOf,
+                        locationOf = locationOf,
+                        other = other,
                         selected = selected,
                         onSelect = { selected = it },
                         modifier = Modifier.fillMaxWidth().weight(1f),
@@ -182,12 +185,6 @@ fun MapScreen(onBack: () -> Unit) {
             NodeSheet(d.graph, node, locations)
         }
     }
-}
-
-/** Location colours by sortOrder index; theme roles so they follow dynamic colour. */
-@Composable
-private fun locationPalette(): List<Color> = with(MaterialTheme.colorScheme) {
-    listOf(primary, tertiary, secondary, error, inversePrimary)
 }
 
 @Composable
@@ -209,25 +206,26 @@ private fun Summary(d: MapData, loading: Boolean) {
     if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
 }
 
+/** One chip per location, then a grey dot for undesignated BSSIDs. */
 @Composable
-private fun Legend(locations: List<LocationWithBssids>, palette: List<Color>, other: Color) {
+private fun Legend(locations: List<LocationWithBssids>, other: Color) {
     Row(
         Modifier
             .fillMaxWidth()
             .horizontalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
-        horizontalArrangement = Arrangement.spacedBy(16.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
     ) {
-        locations.forEachIndexed { i, l -> LegendItem(palette[i % palette.size], l.location.name) }
-        LegendItem(other, "other")
-    }
-}
-
-@Composable
-private fun LegendItem(color: Color, label: String) {
-    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.size(10.dp).background(color, CircleShape))
-        Text(label, style = MaterialTheme.typography.labelMedium)
+        locations.forEach { LocationChip(it.location) }
+        Row(
+            Modifier.padding(start = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(Modifier.size(10.dp).background(other, CircleShape))
+            Text("other", style = MaterialTheme.typography.labelMedium)
+        }
     }
 }
 
@@ -238,7 +236,8 @@ private fun LegendItem(color: Color, label: String) {
 @Composable
 private fun MapCanvas(
     d: MapData,
-    colorOf: (String) -> Color,
+    locationOf: Map<String, Location>,
+    other: Color,
     selected: Int?,
     onSelect: (Int) -> Unit,
     modifier: Modifier = Modifier,
@@ -273,10 +272,27 @@ private fun MapCanvas(
     }
 
     val maxScans = remember(g) { g.nodes.maxOfOrNull { it.scans } ?: 1 }
+    // Designated nodes are drawn last, so their colour and icon stay on top in dense clusters.
+    val order = remember(g, locationOf) { g.nodes.indices.sortedBy { g.nodes[it].bssid in locationOf } }
     val edgeColor = MaterialTheme.colorScheme.onSurfaceVariant
     val ringColor = MaterialTheme.colorScheme.onSurface
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurface)
     val measurer = rememberTextMeasurer()
+    val density = LocalDensity.current
+    // Designated nodes are drawn at least this big so their location icon fits inside.
+    val iconRadius = 8.dp
+    // Location id -> fill colour and its icon, measured once in the on-colour.
+    val styles = remember(locationOf, measurer, density, other) {
+        val fontSize = with(density) { (iconRadius * 1.1f).toSp() }
+        locationOf.values.distinctBy { it.id }.associate { loc ->
+            val fill = if (loc.color == 0) other else Color(loc.color)
+            val on = if (loc.color == 0) Color.Black else Color(LocationStyle.onColor(loc.color))
+            val glyph = loc.icon.takeIf { it.isNotEmpty() }?.let {
+                measurer.measure(it, TextStyle(color = on, fontSize = fontSize, lineHeight = fontSize))
+            }
+            loc.id to (fill to glyph)
+        }
+    }
 
     Canvas(
         modifier
@@ -319,11 +335,18 @@ private fun MapCanvas(
         }
         val showLabels = scale / fitScale >= LABEL_ZOOM
         val scansLog = ln(max(maxScans, 2).toFloat())
-        for ((i, node) in g.nodes.withIndex()) {
+        for (i in order) {
+            val node = g.nodes[i]
             val c = at(i)
-            val radius = (4f + 6f * ln(node.scans.toFloat()) / scansLog).coerceIn(4f, 10f).dp.toPx()
+            val loc = locationOf[node.bssid]
+            val style = loc?.let { styles[it.id] }
+            var radius = (4f + 6f * ln(node.scans.toFloat()) / scansLog).coerceIn(4f, 10f).dp.toPx()
+            if (style?.second != null) radius = max(radius, iconRadius.toPx())
             if (c.x < -radius || c.y < -radius || c.x > size.width + radius || c.y > size.height + radius) continue
-            drawCircle(colorOf(node.bssid), radius, c)
+            drawCircle(style?.first ?: other, radius, c)
+            style?.second?.let { g ->
+                drawText(g, topLeft = Offset(c.x - g.size.width / 2f, c.y - g.size.height / 2f))
+            }
             if (i == selected) drawCircle(ringColor, radius + 3.dp.toPx(), c, style = Stroke(2.dp.toPx()))
             if (showLabels) {
                 val text = measurer.measure(node.label(), labelStyle)
@@ -336,7 +359,7 @@ private fun MapCanvas(
 @Composable
 private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>) {
     val node = g.nodes[i]
-    val names = locations.filter { l -> l.bssids.any { it.bssid == node.bssid } }.map { it.location.name }
+    val designated = locations.filter { l -> l.bssids.any { it.bssid == node.bssid } }.map { it.location }
     val neighbours = remember(g, i) {
         g.edges.filter { it.a == i || it.b == i }.sortedBy { it.distance }
     }
@@ -350,11 +373,26 @@ private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
-                Text(
-                    if (names.isEmpty()) "Not designated for a location" else "Designated for " + names.joinToString(", "),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                if (designated.isEmpty()) {
+                    Text(
+                        "Not designated for a location",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp),
+                        itemVerticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            "Designated for",
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        designated.forEach { LocationChip(it) }
+                    }
+                }
             }
         }
         item(key = "nb-header") {

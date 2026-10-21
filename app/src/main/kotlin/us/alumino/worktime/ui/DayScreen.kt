@@ -2,6 +2,7 @@ package us.alumino.worktime.ui
 
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -30,6 +31,7 @@ import androidx.compose.ui.unit.dp
 import us.alumino.worktime.App
 import us.alumino.worktime.R
 import us.alumino.worktime.data.EventWithMatches
+import us.alumino.worktime.data.Location
 import us.alumino.worktime.data.LocationWithBssids
 import us.alumino.worktime.data.ScanEvent
 import us.alumino.worktime.data.ScanMatch
@@ -44,17 +46,18 @@ private data class SlotGroup(val slotStartMs: Long, val events: List<EventWithMa
 /** One location's matches on the day; first/last are nominal scan times (see [WorkHours]). */
 private data class LocationStats(
     val locationId: Long,
-    val name: String,
+    val location: Location,
     val firstNominalMs: Long,
     val lastNominalMs: Long,
     val matchedSlots: Int,
 )
 
-/** Location id -> display name and sort position, from the locations flow. */
+/** Location id -> location (for its chip) and sort position, from the locations flow. */
 private class Names(locations: List<LocationWithBssids>) {
     private val byId = locations.associate { it.location.id to it.location }
 
-    fun name(id: Long): String = byId[id]?.name ?: "#$id"
+    /** The location, or an unstyled "#id" stand-in while the flow catches up. */
+    fun location(id: Long): Location = byId[id] ?: Location(id, "#$id", null, Int.MAX_VALUE)
 
     fun order(id: Long): Int = byId[id]?.sortOrder ?: Int.MAX_VALUE
 
@@ -76,7 +79,7 @@ private fun locationStats(events: List<EventWithMatches>, names: Names): List<Lo
         .map { (locId, evs) ->
             LocationStats(
                 locationId = locId,
-                name = names.name(locId),
+                location = names.location(locId),
                 firstNominalMs = evs.minOf { WorkHours.nominalMs(it.slotStartMs, it.offsetMin) },
                 lastNominalMs = evs.maxOf { WorkHours.nominalMs(it.slotStartMs, it.offsetMin) },
                 matchedSlots = evs.map { it.slotStartMs }.distinct().size,
@@ -191,7 +194,7 @@ private fun LocationCard(st: LocationStats) {
         colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
     ) {
         Column(Modifier.padding(20.dp)) {
-            Text(st.name, style = MaterialTheme.typography.labelLarge)
+            LocationChip(st.location, size = ChipSize.Medium)
             Text(
                 Format.worked(WorkHours.spanMs(st.firstNominalMs, st.lastNominalMs)),
                 style = MaterialTheme.typography.displaySmall,
@@ -224,7 +227,7 @@ private fun SlotSection(g: SlotGroup, names: Names) {
     val skipped = rows.size == 1 && rows[0].event.source.startsWith(SKIPPED_PREFIX)
     val anyMatched = rows.any { it.event.matched }
     val slotMatches = rows.flatMap { it.matches }
-    val matchedNames = names.sorted(slotMatches).map { names.name(it.locationId) }.distinct()
+    val matchedLocations = names.sorted(slotMatches).map { it.locationId }.distinct().map(names::location)
     val bestRssi = slotMatches.maxOfOrNull { it.rssi }
         ?: rows.filter { it.event.matched }.mapNotNull { it.event.rssi }.maxOrNull()
     // Label manual runs ("runnow", "test") when every row in the slot shares that prefix.
@@ -242,11 +245,11 @@ private fun SlotSection(g: SlotGroup, names: Names) {
                 rows.isEmpty() -> Text("no data", style = MaterialTheme.typography.bodyMedium, color = dim)
                 skipped -> Text("skipped", style = MaterialTheme.typography.bodyMedium, color = dim)
                 anyMatched -> {
-                    Text(
-                        listOfNotNull("✓", matchedNames.joinToString(", ").ifEmpty { null }).joinToString(" "),
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
+                    Text("✓", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
+                    matchedLocations.forEach {
+                        Spacer(Modifier.width(4.dp))
+                        LocationChip(it)
+                    }
                     bestRssi?.let {
                         Spacer(Modifier.width(6.dp))
                         RssiReading(it, color = MaterialTheme.colorScheme.primary)
@@ -264,14 +267,18 @@ private fun SlotSection(g: SlotGroup, names: Names) {
     }
 }
 
+/** "−50 dBm (same room)". */
+private fun reading(rssi: Int): String = "${Format.dbm(rssi)} (${Proximity.of(rssi).label})"
+
 @Composable
 private fun ScanLine(em: EventWithMatches, names: Names) {
     val e = em.event
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
-    // Each match as "Work −50 dBm (same room)"; fall back to the event's RSSI if it has no match rows.
-    val matchParts = names.sorted(em.matches).map { Format.matchProximity(names.name(it.locationId), it.rssi) }
-        .ifEmpty { listOfNotNull(e.rssi?.let { "${Format.dbm(it)} (${Proximity.of(it).label})" }) }
-    Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 2.dp), verticalAlignment = Alignment.CenterVertically) {
+    // Each match as dot + "−50 dBm (same room)"; fall back to the event's RSSI if it has no match rows.
+    val matches = names.sorted(em.matches)
+    val fallback = if (matches.isEmpty()) e.rssi?.let(::reading) else null
+    val small = MaterialTheme.typography.bodySmall
+    Row(Modifier.fillMaxWidth().padding(start = 8.dp, top = 2.dp), verticalAlignment = Alignment.Top) {
         Text(
             Format.signed(e.offsetMin).padStart(2) + "  " + Format.hms(e.scannedAtMs),
             fontFamily = FontFamily.Monospace,
@@ -284,11 +291,20 @@ private fun ScanLine(em: EventWithMatches, names: Names) {
             style = MaterialTheme.typography.bodySmall,
         )
         Spacer(Modifier.width(8.dp))
-        Text(
-            (matchParts + e.source + "${e.resultCount} results").joinToString(" · "),
+        FlowRow(
             Modifier.weight(1f),
-            style = MaterialTheme.typography.bodySmall,
-            color = dim,
-        )
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            itemVerticalAlignment = Alignment.CenterVertically,
+        ) {
+            for (m in matches) {
+                LocationDot(names.location(m.locationId), size = 14.dp)
+                Text(reading(m.rssi) + " ·", style = small, color = dim)
+            }
+            Text(
+                (listOfNotNull(fallback, e.source, "${e.resultCount} results")).joinToString(" · "),
+                style = small,
+                color = dim,
+            )
+        }
     }
 }
