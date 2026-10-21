@@ -1,0 +1,80 @@
+package us.alumino.worktime.data
+
+import androidx.room.Dao
+import androidx.room.Insert
+import androidx.room.Query
+import kotlinx.coroutines.flow.Flow
+
+@Dao
+interface SightingDao {
+
+    @Insert
+    suspend fun insertAll(rows: List<Sighting>)
+
+    /** Deletes sightings of events scanned before [cutoffMs]. */
+    @Query("DELETE FROM bssid_sighting WHERE eventId IN (SELECT id FROM scan_event WHERE scannedAtMs < :cutoffMs)")
+    suspend fun pruneBefore(cutoffMs: Long): Int
+
+    /** Per-BSSID stats over events scanned at/after [sinceMs]. */
+    @Query(
+        """
+        SELECT s.bssid AS bssid, MAX(s.ssid) AS ssid, COUNT(DISTINCT e.slotStartMs) AS slotCount,
+               COUNT(*) AS scanCount, MAX(e.scannedAtMs) AS lastSeenMs, MAX(s.rssi) AS bestRssi,
+               AVG(s.rssi) AS meanRssi
+        FROM bssid_sighting s
+        JOIN scan_event e ON e.id = s.eventId
+        WHERE e.scannedAtMs >= :sinceMs
+        GROUP BY s.bssid
+        """
+    )
+    fun stats(sinceMs: Long): Flow<List<BssidStats>>
+
+    /** Number of distinct slots with at least one sighting since [sinceMs] (denominator for "seen in x of y slots"). */
+    @Query(
+        """
+        SELECT COUNT(DISTINCT e.slotStartMs) FROM scan_event e
+        WHERE e.scannedAtMs >= :sinceMs
+          AND EXISTS (SELECT 1 FROM bssid_sighting s WHERE s.eventId = e.id)
+        """
+    )
+    fun slotCount(sinceMs: Long): Flow<Int>
+
+    /** Every sighting since [sinceMs] joined with its event, for the map (WP-C). Ordered by eventId. */
+    @Query(
+        """
+        SELECT s.eventId AS eventId, e.slotStartMs AS slotStartMs, e.scannedAtMs AS scannedAtMs,
+               e.source AS source, s.bssid AS bssid, s.ssid AS ssid, s.rssi AS rssi, s.ageMs AS ageMs
+        FROM bssid_sighting s
+        JOIN scan_event e ON e.id = s.eventId
+        WHERE e.scannedAtMs >= :sinceMs
+        ORDER BY s.eventId
+        """
+    )
+    suspend fun sightingsSince(sinceMs: Long): List<SightingRow>
+}
+
+/**
+ * Per-BSSID aggregate over the sightings window. [ssid] is MAX(ssid), i.e. any
+ * non-empty name seen for it ("" if always hidden).
+ */
+data class BssidStats(
+    val bssid: String,
+    val ssid: String,
+    val slotCount: Int,
+    val scanCount: Int,
+    val lastSeenMs: Long,
+    val bestRssi: Int,
+    val meanRssi: Double,
+)
+
+/** One sighting with its event's slot, time and source. */
+data class SightingRow(
+    val eventId: Long,
+    val slotStartMs: Long,
+    val scannedAtMs: Long,
+    val source: String,
+    val bssid: String,
+    val ssid: String,
+    val rssi: Int,
+    val ageMs: Long,
+)

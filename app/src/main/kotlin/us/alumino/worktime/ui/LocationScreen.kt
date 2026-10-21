@@ -54,7 +54,9 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import us.alumino.worktime.App
 import us.alumino.worktime.R
+import us.alumino.worktime.data.BssidStats
 import us.alumino.worktime.data.LocationWithBssids
+import us.alumino.worktime.data.Sightings
 import us.alumino.worktime.scan.WifiScanner
 
 private val BSSID_RE = Regex("^([0-9a-f]{2}:){5}[0-9a-f]{2}$")
@@ -116,6 +118,13 @@ private fun LocationEditor(
         others.flatMap { o -> o.bssids.map { it.bssid to o.location.name } }
             .groupBy({ it.first }, { it.second })
     }
+
+    // Sightings from service scans over the retention window (start fixed when the editor opens).
+    val sightingDao = App.instance.db.sightingDao()
+    val windowStart = remember { Sightings.windowStartMs() }
+    val statsList by remember { sightingDao.stats(windowStart) }.collectAsState(initial = emptyList())
+    val stats = remember(statsList) { statsList.associateBy { it.bssid } }
+    val totalSlots by remember { sightingDao.slotCount(windowStart) }.collectAsState(initial = 0)
 
     var manual by remember { mutableStateOf("") }
     var manualError by remember { mutableStateOf<String?>(null) }
@@ -187,8 +196,20 @@ private fun LocationEditor(
             }
         } else {
             items(designated.sorted(), key = { "d-$it" }) { b ->
+                val st = stats[b]
                 ListItem(
                     headlineContent = { Text(b, fontFamily = FontFamily.Monospace) },
+                    supportingContent = {
+                        if (st == null) {
+                            Text(
+                                "Not seen in the last ${Sightings.WINDOW_DAYS} days",
+                                color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
+                            )
+                        } else {
+                            val seen = Format.seen(st.slotCount, totalSlots) + " · " + Format.lastSeen(st.lastSeenMs)
+                            Text(if (st.ssid.isNotEmpty()) "${st.ssid} · ${seen.lowercaseFirst()}" else seen)
+                        }
+                    },
                     leadingContent = {
                         AppIcon(
                             R.drawable.ic_wifi,
@@ -319,10 +340,15 @@ private fun LocationEditor(
                 n,
                 checked = n.bssid in designated,
                 otherLocations = elsewhere[n.bssid].orEmpty(),
+                stats = stats[n.bssid],
+                totalSlots = totalSlots,
             ) { checked -> setMember(n.bssid, checked) }
         }
     }
 }
+
+/** "Seen in …" -> "seen in …" (for use after an SSID). */
+private fun String.lowercaseFirst(): String = replaceFirstChar { it.lowercase() }
 
 @Composable
 private fun Hint(text: String) {
@@ -334,6 +360,8 @@ private fun NetworkRow(
     n: WifiScanner.Network,
     checked: Boolean,
     otherLocations: List<String>,
+    stats: BssidStats?,
+    totalSlots: Int,
     onToggle: (Boolean) -> Unit,
 ) {
     ListItem(
@@ -344,6 +372,13 @@ private fun NetworkRow(
                     Text("Hidden network", fontStyle = FontStyle.Italic)
                 } else {
                     Text(n.ssid)
+                }
+                // Only service scans are recorded; the picker scan itself is not a sighting.
+                if (stats != null) {
+                    Text(
+                        Format.seen(stats.slotCount, totalSlots),
+                        style = MaterialTheme.typography.labelSmall,
+                    )
                 }
                 if (otherLocations.isNotEmpty()) {
                     Text(
