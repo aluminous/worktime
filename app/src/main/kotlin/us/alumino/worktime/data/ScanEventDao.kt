@@ -27,6 +27,8 @@ interface ScanEventDao {
         """
         SELECT e.localDate AS localDate, l.id AS locationId, l.name AS name,
                MIN(e.scannedAtMs) AS firstMs, MAX(e.scannedAtMs) AS lastMs,
+               MIN(e.slotStartMs + e.offsetMin * 60000) AS firstNominalMs,
+               MAX(e.slotStartMs + e.offsetMin * 60000) AS lastNominalMs,
                COUNT(DISTINCT e.slotStartMs) AS slotCount
         FROM scan_match m
         JOIN scan_event e ON e.id = m.eventId

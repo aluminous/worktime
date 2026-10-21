@@ -34,7 +34,9 @@ data class EventWithMatches(
 )
 
 /**
- * Per-day, per-location first/last matched scan. Duration = lastMs - firstMs;
+ * Per-day, per-location first/last matched scan. [firstMs] / [lastMs] are when
+ * the scans ran; [firstNominalMs] / [lastNominalMs] are the minutes they were
+ * scheduled for (input to [us.alumino.worktime.schedule.WorkHours]);
  * [slotCount] = number of distinct slots with a match for that location.
  */
 data class DayLocationSummary(
@@ -43,5 +45,7 @@ data class DayLocationSummary(
     val name: String,
     val firstMs: Long,
     val lastMs: Long,
+    val firstNominalMs: Long,
+    val lastNominalMs: Long,
     val slotCount: Int,
 )

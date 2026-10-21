@@ -6,6 +6,7 @@ package us.alumino.worktime.schedule
  */
 enum class ScanPattern(val key: String, val offsets: List<Int>) {
     AROUND("around", listOf(-1, 0, 1)),
+    WIDE("wide", listOf(-2, 0, 2)),
     LEADING("leading", listOf(-5, -1, 0));
 
     /** "−1m, 0m, +1m" style label (typographic minus). */

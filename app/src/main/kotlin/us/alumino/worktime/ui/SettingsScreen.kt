@@ -63,6 +63,7 @@ private fun hoursSummary(hours: Set<Int>): String {
 /** Short explanation of a pattern preset (null = none). */
 private fun patternDescription(p: ScanPattern): String? = when (p) {
     ScanPattern.AROUND -> "Around each half hour"
+    ScanPattern.WIDE -> "Wider window around each half hour"
     ScanPattern.LEADING -> "Leading up to each half hour"
 }
 

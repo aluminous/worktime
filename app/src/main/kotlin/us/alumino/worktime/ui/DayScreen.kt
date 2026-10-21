@@ -34,18 +34,19 @@ import us.alumino.worktime.data.LocationWithBssids
 import us.alumino.worktime.data.ScanEvent
 import us.alumino.worktime.data.ScanMatch
 import us.alumino.worktime.schedule.SlotSchedule
+import us.alumino.worktime.schedule.WorkHours
 import java.time.LocalDate
 import java.time.ZoneId
 
 /** One slot on the day: its rows (empty = expected workday slot with no data). */
 private data class SlotGroup(val slotStartMs: Long, val events: List<EventWithMatches>)
 
-/** One location's matches on the day. */
+/** One location's matches on the day; first/last are nominal scan times (see [WorkHours]). */
 private data class LocationStats(
     val locationId: Long,
     val name: String,
-    val firstMs: Long,
-    val lastMs: Long,
+    val firstNominalMs: Long,
+    val lastNominalMs: Long,
     val matchedSlots: Int,
 )
 
@@ -76,8 +77,8 @@ private fun locationStats(events: List<EventWithMatches>, names: Names): List<Lo
             LocationStats(
                 locationId = locId,
                 name = names.name(locId),
-                firstMs = evs.minOf { it.scannedAtMs },
-                lastMs = evs.maxOf { it.scannedAtMs },
+                firstNominalMs = evs.minOf { WorkHours.nominalMs(it.slotStartMs, it.offsetMin) },
+                lastNominalMs = evs.maxOf { WorkHours.nominalMs(it.slotStartMs, it.offsetMin) },
                 matchedSlots = evs.map { it.slotStartMs }.distinct().size,
             )
         }
@@ -191,10 +192,13 @@ private fun LocationCard(st: LocationStats) {
     ) {
         Column(Modifier.padding(20.dp)) {
             Text(st.name, style = MaterialTheme.typography.labelLarge)
-            Text(Format.duration(st.lastMs - st.firstMs), style = MaterialTheme.typography.displaySmall)
+            Text(
+                Format.duration(WorkHours.workedMs(st.firstNominalMs, st.lastNominalMs)),
+                style = MaterialTheme.typography.displaySmall,
+            )
             Row(Modifier.fillMaxWidth().padding(top = 12.dp)) {
-                Stat("First match", Format.hm(st.firstMs), Modifier.weight(1f))
-                Stat("Last match", Format.hm(st.lastMs), Modifier.weight(1f))
+                Stat("Start (rounded)", Format.hm(WorkHours.startOf(st.firstNominalMs)), Modifier.weight(1f))
+                Stat("End (rounded)", Format.hm(WorkHours.endOf(st.lastNominalMs)), Modifier.weight(1f))
                 Stat("Matched slots", st.matchedSlots.toString(), Modifier.weight(1f))
             }
         }

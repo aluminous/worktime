@@ -46,6 +46,7 @@ import us.alumino.worktime.R
 import us.alumino.worktime.data.DayLocationSummary
 import us.alumino.worktime.scan.SlotScanService
 import us.alumino.worktime.schedule.AlarmScheduler
+import us.alumino.worktime.schedule.WorkHours
 import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -198,6 +199,17 @@ private fun WarningCard(title: String, body: String, onClick: () -> Unit) {
     }
 }
 
+/** Hours worked, rounded to half hours (see [WorkHours]). */
+private fun DayLocationSummary.workedMs(): Long = WorkHours.workedMs(firstNominalMs, lastNominalMs)
+
+/**
+ * Rounded start – end, e.g. "09:30 – 19:00". When rounding leaves no span (a
+ * single match at 09:01 would read "09:30 – 09:00"), shows the nominal times.
+ */
+private fun DayLocationSummary.workRange(): String =
+    if (workedMs() > 0) Format.range(WorkHours.startOf(firstNominalMs), WorkHours.endOf(lastNominalMs))
+    else Format.range(firstNominalMs, lastNominalMs)
+
 /** Today at a glance: time per location, tracking status, and "Run now". */
 @Composable
 private fun TodayCard(
@@ -228,17 +240,16 @@ private fun TodayCard(
                 )
             } else {
                 Text(
-                    Format.duration(first.lastMs - first.firstMs),
+                    Format.duration(first.workedMs()),
                     style = MaterialTheme.typography.displaySmall,
                 )
                 Text(
-                    "${first.name} · ${Format.range(first.firstMs, first.lastMs)} · ${Format.slots(first.slotCount)}",
+                    "${first.name} · ${first.workRange()}",
                     style = MaterialTheme.typography.bodyMedium,
                 )
                 for (l in lines.drop(1)) {
                     Text(
-                        "${l.name} · ${Format.duration(l.lastMs - l.firstMs)} · " +
-                            Format.range(l.firstMs, l.lastMs),
+                        "${l.name} · ${Format.duration(l.workedMs())} · ${l.workRange()}",
                         Modifier.padding(top = 2.dp),
                         style = MaterialTheme.typography.bodyMedium,
                     )
@@ -296,13 +307,13 @@ private fun DayCard(localDate: String, lines: List<DayLocationSummary>, onClick:
                     Column(Modifier.weight(1f)) {
                         Text(l.name, style = MaterialTheme.typography.bodyLarge)
                         Text(
-                            Format.range(l.firstMs, l.lastMs) + " · " + Format.slots(l.slotCount),
+                            l.workRange(),
                             style = MaterialTheme.typography.bodySmall,
                             color = dim,
                         )
                     }
                     Text(
-                        Format.duration(l.lastMs - l.firstMs),
+                        Format.duration(l.workedMs()),
                         Modifier.padding(start = 8.dp),
                         style = MaterialTheme.typography.titleMedium,
                         color = MaterialTheme.colorScheme.primary,
