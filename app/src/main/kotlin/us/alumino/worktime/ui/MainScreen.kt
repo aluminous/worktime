@@ -56,6 +56,7 @@ fun MainScreen(
     refreshKey: Int,
     onOpenSettings: () -> Unit,
     onOpenLocations: () -> Unit,
+    onOpenMap: () -> Unit,
     onOpenDay: (String) -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -97,6 +98,9 @@ fun MainScreen(
             TopAppBar(
                 title = { Text("WorkTime") },
                 actions = {
+                    IconButton(onClick = onOpenMap) {
+                        AppIcon(R.drawable.ic_map, contentDescription = "BSSID map")
+                    }
                     IconButton(onClick = onOpenSettings) {
                         AppIcon(R.drawable.ic_settings, contentDescription = "Settings")
                     }

@@ -74,7 +74,6 @@ fun SettingsScreen(
     onPermissionsChanged: () -> Unit,
     onOpenLocations: () -> Unit,
     onOpenLog: () -> Unit,
-    onOpenMap: () -> Unit,
     onBack: () -> Unit,
 ) {
     val ctx = LocalContext.current
@@ -190,16 +189,6 @@ fun SettingsScreen(
                             )
                         }
                     },
-                )
-            }
-
-            item(key = "experimental-header") { SectionHeader("Experimental") }
-            item(key = "map") {
-                NavItem(
-                    icon = R.drawable.ic_map,
-                    title = "BSSID map",
-                    summary = "Which access points are seen together",
-                    onClick = onOpenMap,
                 )
             }
 

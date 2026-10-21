@@ -72,6 +72,7 @@ class MainActivity : ComponentActivity() {
                             refreshKey = resumeTick,
                             onOpenSettings = { nav.navigateFrom(entry, SettingsRoute) },
                             onOpenLocations = { nav.navigateFrom(entry, LocationsRoute) },
+                            onOpenMap = { nav.navigateFrom(entry, MapRoute) },
                             onOpenDay = { nav.navigateFrom(entry, DayRoute(it)) },
                         )
                     }
@@ -81,7 +82,6 @@ class MainActivity : ComponentActivity() {
                             onPermissionsChanged = { refreshPermissions() },
                             onOpenLocations = { nav.navigateFrom(entry, LocationsRoute) },
                             onOpenLog = { nav.navigateFrom(entry, LogRoute) },
-                            onOpenMap = { nav.navigateFrom(entry, MapRoute) },
                             onBack = { nav.popFrom(entry) },
                         )
                     }
