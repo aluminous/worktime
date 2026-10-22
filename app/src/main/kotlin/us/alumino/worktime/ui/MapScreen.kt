@@ -70,10 +70,12 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.rememberTextMeasurer
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -85,15 +87,19 @@ import us.alumino.worktime.data.Location
 import us.alumino.worktime.data.LocationWithBssids
 import us.alumino.worktime.data.Sightings
 import us.alumino.worktime.map.CoGraph
+import us.alumino.worktime.map.Communities
 import us.alumino.worktime.map.Cooccurrence
 import us.alumino.worktime.map.Layout
 import us.alumino.worktime.map.LayoutStore
 import us.alumino.worktime.map.MapLayout
 import us.alumino.worktime.map.Node
 import us.alumino.worktime.map.SolvedLayout
+import kotlin.math.PI
+import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sin
 
 /** The graph and its per-component layouts; packing to the canvas happens in [MapCanvas]. */
 private class MapData(val graph: CoGraph, val solved: SolvedLayout)
@@ -110,6 +116,15 @@ private fun Node.longLabel(): String = if (ssid.isEmpty()) shortLabel() else "$s
 
 /** Zoom (relative to fit-to-screen) at which labels switch to [longLabel]. */
 private const val LABEL_ZOOM = 2f
+
+/** A community narrower than this on screen collapses into a bubble: its labels would be an unreadable pile. */
+private const val COLLAPSE_DP = 96
+
+/** A bubble expands only once its community is this wide, so zooming near the threshold doesn't flicker. */
+private const val EXPAND_DP = 120
+
+/** Share of the canvas width a tapped bubble's community is zoomed to fill (well past [EXPAND_DP]). */
+private const val BUBBLE_FILL = 0.6f
 
 /** Duration of the move from one layout to the next. */
 private const val MOVE_MS = 600
@@ -320,6 +335,10 @@ private fun Legend(
 /**
  * Pan/zoom canvas in world metres. Positions are transformed by hand rather than via
  * graphicsLayer so node radii, strokes and labels keep their dp size at any zoom.
+ *
+ * Two rendering-only density reductions (zooming in always shows everything):
+ * a community ([Communities]) that is small on screen collapses into a bubble, and a
+ * label is drawn only where it covers no higher-priority label or node.
  */
 @Composable
 private fun MapCanvas(
@@ -399,11 +418,33 @@ private fun MapCanvas(
     val maxScans = remember(g) { g.nodes.maxOfOrNull { it.scans } ?: 1 }
     // Designated nodes are drawn last, so their colour and icon stay on top in dense clusters.
     val order = remember(g, locationOf) { g.nodes.indices.sortedBy { g.nodes[it].bssid in locationOf } }
+    // Label priority: selected, ringed, designated, then most scans.
+    val labelOrder = remember(g, locationOf, lastScan, selected) {
+        g.nodes.indices.sortedWith(
+            compareBy<Int>(
+                { it != selected },
+                { g.nodes[it].bssid !in lastScan },
+                { g.nodes[it].bssid !in locationOf },
+            ).thenByDescending { g.nodes[it].scans }.thenBy { it },
+        )
+    }
+    val communities = remember(g) { Communities.detect(g) }
+    val communityOf = remember(communities) {
+        IntArray(g.nodes.size).also { a -> communities.forEachIndexed { ci, c -> c.forEach { a[it] = ci } } }
+    }
+    // Which communities are drawn as bubbles, kept across frames for the hysteresis. Only
+    // drawing and taps read it, so a plain array (no recomposition) is enough.
+    val collapsed = remember(communities) { BooleanArray(communities.size) }
+    val scope = rememberCoroutineScope()
+    var zoomJob by remember { mutableStateOf<Job?>(null) }
     val edgeColor = MaterialTheme.colorScheme.onSurfaceVariant
     val ringColor = MaterialTheme.colorScheme.onSurface
     val lastScanColor = MaterialTheme.colorScheme.primary
     val haloColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
+    val bubbleFill = MaterialTheme.colorScheme.surfaceVariant
+    val bubbleStroke = MaterialTheme.colorScheme.outline
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurface)
+    val countStyle = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
     // Both labels of every node, measured once per graph rather than per frame.
@@ -413,26 +454,58 @@ private fun MapCanvas(
             short to if (n.ssid.isEmpty()) short else measurer.measure(n.longLabel(), labelStyle)
         }
     }
+    // Member count of every community that can collapse.
+    val counts = remember(communities, measurer, countStyle) {
+        communities.map { c -> if (c.size > 1) measurer.measure("${c.size}", countStyle) else null }
+    }
     // Designated nodes are drawn at least this big so their location icon fits inside.
     val iconRadius = 8.dp
-    // Location id -> fill colour and its icon, measured once in the on-colour.
+    // Location dots along a bubble's bottom edge.
+    val dotRadius = 6.dp
+    // Location id -> fill colour and its icon, measured once in the on-colour (node and bubble-dot size).
     val styles = remember(locationOf, measurer, density, other) {
-        val fontSize = with(density) { (iconRadius * 1.1f).toSp() }
+        fun glyph(icon: String, on: Color, radius: Dp) = icon.takeIf { it.isNotEmpty() }?.let {
+            val fontSize = with(density) { (radius * 1.1f).toSp() }
+            measurer.measure(it, TextStyle(color = on, fontSize = fontSize, lineHeight = fontSize))
+        }
         locationOf.values.distinctBy { it.id }.associate { loc ->
             val fill = if (loc.color == 0) other else Color(loc.color)
             val on = if (loc.color == 0) Color.Black else Color(LocationStyle.onColor(loc.color))
-            val glyph = loc.icon.takeIf { it.isNotEmpty() }?.let {
-                measurer.measure(it, TextStyle(color = on, fontSize = fontSize, lineHeight = fontSize))
-            }
-            loc.id to (fill to glyph)
+            loc.id to Triple(fill, glyph(loc.icon, on, iconRadius), glyph(loc.icon, on, dotRadius))
         }
     }
+    // Up to four locations per community, most members first.
+    val bubbleLocations = remember(communities, locationOf) {
+        communities.map { c ->
+            c.mapNotNull { locationOf[g.nodes[it].bssid] }.groupBy { it.id }.values
+                .sortedWith(compareByDescending<List<Location>> { it.size }.thenBy { it.first().id })
+                .take(4).map { it.first().id }
+        }
+    }
+
+    /** World bounding circle (centre, radius) of community [ci] with node positions from [pos]. */
+    fun circleOf(ci: Int, pos: (Int) -> Offset): Pair<Offset, Float> {
+        val c = communities[ci]
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (i in c) {
+            val p = pos(i)
+            minX = min(minX, p.x); maxX = max(maxX, p.x)
+            minY = min(minY, p.y); maxY = max(maxY, p.y)
+        }
+        val centre = Offset((minX + maxX) / 2f, (minY + maxY) / 2f)
+        return centre to c.maxOf { (pos(it) - centre).getDistance() }
+    }
+    fun bubbleRadius(worldRadius: Float) = with(density) { max(14.dp.toPx(), worldRadius * scale + 6.dp.toPx()) }
 
     Canvas(
         modifier
             .onSizeChanged { size = it }
             .pointerInput(l) {
                 detectTransformGestures { centroid, pan, zoom, _ ->
+                    zoomJob?.cancel()
                     val next = (scale * zoom).coerceIn(fitScale * 0.5f, fitScale * 50f)
                     val z = next / scale
                     offset = centroid - (centroid - offset) * z + pan
@@ -441,10 +514,42 @@ private fun MapCanvas(
             }
             .pointerInput(l) {
                 detectTapGestures { pos ->
+                    val final = { i: Int -> Offset(l.x(i), l.y(i)) }
+                    // Bubbles first: a tap zooms until the community fills most of the width,
+                    // which takes it past the expand threshold.
+                    var bubble = -1
+                    var bubbleDist = Float.MAX_VALUE
+                    for (ci in communities.indices) {
+                        if (!collapsed[ci]) continue
+                        val (wc, wr) = circleOf(ci, final)
+                        val dist = (offset + wc * scale - pos).getDistance()
+                        if (dist <= bubbleRadius(wr) + 4.dp.toPx() && dist < bubbleDist) {
+                            bubble = ci
+                            bubbleDist = dist
+                        }
+                    }
+                    if (bubble >= 0) {
+                        val (wc, wr) = circleOf(bubble, final)
+                        val s0 = scale
+                        val s1 = (BUBBLE_FILL * size.width / max(2 * wr, 0.01f))
+                            .coerceIn(fitScale * 0.5f, fitScale * 50f)
+                        val c0 = offset + wc * s0
+                        val c1 = Offset(size.width / 2f, size.height / 2f)
+                        zoomJob?.cancel()
+                        zoomJob = scope.launch {
+                            Animatable(0f).animateTo(1f, tween(MOVE_MS, easing = FastOutSlowInEasing)) {
+                                val s = lerp(s0, s1, value)
+                                scale = s
+                                offset = lerp(c0, c1, value) - wc * s
+                            }
+                        }
+                        return@detectTapGestures
+                    }
                     val limit = 24.dp.toPx()
                     var best = -1
                     var bestDist = limit
                     for (i in g.nodes.indices) {
+                        if (collapsed[communityOf[i]]) continue
                         val p = Offset(offset.x + l.x(i) * scale, offset.y + l.y(i) * scale)
                         val dist = (p - pos).getDistance()
                         if (dist <= bestDist) {
@@ -459,6 +564,7 @@ private fun MapCanvas(
         if (scale == 0f) return@Canvas
         val t = progress.value
         val moving = t < 1f
+        val n = g.nodes.size
         // World position of node i at this frame of the move; taps use the final ones.
         fun world(i: Int): Offset {
             val end = Offset(l.x(i), l.y(i))
@@ -468,19 +574,54 @@ private fun MapCanvas(
         // New nodes (and their edges) grow and fade in; everything else is fully drawn.
         fun appear(i: Int) = if (moving && g.nodes[i].bssid !in from) t else 1f
         fun at(i: Int) = world(i).let { Offset(offset.x + it.x * scale, offset.y + it.y * scale) }
+
+        // Collapse communities that are small on screen (the selected node's never).
+        val bubbleAt = arrayOfNulls<Offset>(communities.size)
+        val bubbleR = FloatArray(communities.size)
+        val collapsePx = COLLAPSE_DP.dp.toPx()
+        val expandPx = EXPAND_DP.dp.toPx()
+        val selectedCommunity = selected?.takeIf { it < n }?.let { communityOf[it] } ?: -1
+        for (ci in communities.indices) {
+            if (communities[ci].size < 2 || ci == selectedCommunity) {
+                collapsed[ci] = false
+                continue
+            }
+            val (wc, wr) = circleOf(ci, ::world)
+            val diameter = 2 * wr * scale
+            collapsed[ci] = if (collapsed[ci]) diameter < expandPx else diameter < collapsePx
+            if (collapsed[ci]) {
+                bubbleAt[ci] = offset + wc * scale
+                bubbleR[ci] = bubbleRadius(wr)
+            }
+        }
+
         val stroke = 1.dp.toPx()
+        // Edges touching a bubble are drawn once per pair of ends, from its centre, at the
+        // strongest member edge's alpha. Ends: node index, or n + community for a bubble.
+        val bundled = HashMap<Long, Float>()
+        val ends = (n + communities.size).toLong()
         for (e in g.edges) {
             val alpha = (0.15f + 0.6f * e.weight.toFloat()).coerceAtMost(1f) * min(appear(e.a), appear(e.b))
-            drawLine(
-                edgeColor.copy(alpha = alpha),
-                at(e.a),
-                at(e.b),
-                strokeWidth = stroke,
-            )
+            val ua = if (collapsed[communityOf[e.a]]) n + communityOf[e.a] else e.a
+            val ub = if (collapsed[communityOf[e.b]]) n + communityOf[e.b] else e.b
+            if (ua == ub) continue
+            if (ua == e.a && ub == e.b) {
+                drawLine(edgeColor.copy(alpha = alpha), at(e.a), at(e.b), strokeWidth = stroke)
+            } else {
+                bundled.merge(min(ua, ub) * ends + max(ua, ub), alpha, ::max)
+            }
         }
+        fun end(u: Int) = if (u < n) at(u) else bubbleAt[u - n]!!
+        for ((key, alpha) in bundled) {
+            drawLine(edgeColor.copy(alpha = alpha), end((key / ends).toInt()), end((key % ends).toInt()), strokeWidth = stroke)
+        }
+
+        // Nodes; [outer] keeps each drawn node's outermost ring radius for the labels (-1 = not drawn).
+        val outer = FloatArray(n) { -1f }
         val longLabels = scale / fitScale >= LABEL_ZOOM
         val scansLog = ln(max(maxScans, 2).toFloat())
         for (i in order) {
+            if (collapsed[communityOf[i]]) continue
             val node = g.nodes[i]
             val c = at(i)
             val loc = locationOf[node.bssid]
@@ -496,30 +637,81 @@ private fun MapCanvas(
                 drawText(g, topLeft = Offset(c.x - g.size.width / 2f, c.y - g.size.height / 2f), alpha = grow)
             }
             // Seen in the last scan: a primary ring just outside the node; the selection ring goes outside that.
-            var outer = radius
+            var r = radius
             if (node.bssid in lastScan) {
-                outer = radius + 4.dp.toPx()
-                drawCircle(lastScanColor, outer, c, alpha = grow, style = Stroke(2.dp.toPx()))
+                r = radius + 4.dp.toPx()
+                drawCircle(lastScanColor, r, c, alpha = grow, style = Stroke(2.dp.toPx()))
             }
             if (i == selected) {
-                outer += 3.dp.toPx()
-                drawCircle(ringColor, outer, c, style = Stroke(2.dp.toPx()))
+                r += 3.dp.toPx()
+                drawCircle(ringColor, r, c, style = Stroke(2.dp.toPx()))
             }
-            // Every node carries its BSSID; colour and icon carry the location.
-            run {
-                val text = labels[i].let { if (longLabels) it.second else it.first }
-                val topLeft = Offset(c.x + outer + 3.dp.toPx(), c.y - text.size.height / 2f)
-                // Translucent halo keeps labels legible over edges and neighbouring nodes.
-                val pad = 2.dp.toPx()
-                drawRoundRect(
-                    haloColor,
-                    topLeft = Offset(topLeft.x - pad, topLeft.y),
-                    size = Size(text.size.width + 2 * pad, text.size.height.toFloat()),
-                    cornerRadius = CornerRadius(pad * 2),
-                    alpha = grow,
-                )
-                drawText(text, topLeft = topLeft, alpha = grow)
+            outer[i] = r
+        }
+
+        // Bubbles: member count inside, up to four location dots on the bottom edge.
+        val occlusion = LabelOcclusion(cell = 48.dp.toPx())
+        for (ci in communities.indices) {
+            val c = bubbleAt[ci] ?: continue
+            var r = bubbleR[ci]
+            if (c.x < -r || c.y < -r || c.x > size.width + r || c.y > size.height + r) continue
+            val members = communities[ci]
+            val alpha = members.maxOf { appear(it) }
+            drawCircle(bubbleFill, r, c, alpha = alpha)
+            drawCircle(bubbleStroke, r, c, alpha = alpha, style = Stroke(1.5.dp.toPx()))
+            counts[ci]?.let { text ->
+                drawText(text, topLeft = Offset(c.x - text.size.width / 2f, c.y - text.size.height / 2f), alpha = alpha)
             }
+            val locs = bubbleLocations[ci]
+            if (locs.isNotEmpty()) {
+                val dot = dotRadius.toPx()
+                // Neighbouring dots overlap a little, centred on the bottom of the circle.
+                val step = (1.8f * dot) / r
+                locs.forEachIndexed { k, id ->
+                    val (fill, _, glyph) = styles[id] ?: return@forEachIndexed
+                    val angle = (PI / 2).toFloat() + (k - (locs.size - 1) / 2f) * step
+                    val p = c + Offset(cos(angle), sin(angle)) * r
+                    drawCircle(fill, dot, p, alpha = alpha)
+                    drawCircle(bubbleFill, dot, p, alpha = alpha, style = Stroke(1.dp.toPx()))
+                    glyph?.let { gl ->
+                        drawText(gl, topLeft = Offset(p.x - gl.size.width / 2f, p.y - gl.size.height / 2f), alpha = alpha)
+                    }
+                }
+                r += dot
+            }
+            if (members.any { g.nodes[it].bssid in lastScan }) {
+                r = max(r, bubbleR[ci] + 4.dp.toPx())
+                drawCircle(lastScanColor, bubbleR[ci] + 4.dp.toPx(), c, alpha = alpha, style = Stroke(2.dp.toPx()))
+            }
+            occlusion.addCircle(c.x, c.y, r)
+        }
+
+        // Every node carries its BSSID; colour and icon carry the location. A label is drawn
+        // only where it covers no higher-priority label or node; it reappears on zooming in.
+        val pad = 2.dp.toPx()
+        val margin = 2.dp.toPx()
+        for (i in labelOrder) {
+            val r = outer[i]
+            if (r < 0f) continue
+            val c = at(i)
+            occlusion.addCircle(c.x, c.y, r, owner = i)
+            val text = labels[i].let { if (longLabels) it.second else it.first }
+            val topLeft = Offset(c.x + r + 3.dp.toPx(), c.y - text.size.height / 2f)
+            val left = topLeft.x - pad
+            val right = topLeft.x + text.size.width + pad
+            val bottom = topLeft.y + text.size.height
+            if (occlusion.hits(left - margin, topLeft.y - margin, right + margin, bottom + margin, owner = i)) continue
+            occlusion.addRect(left, topLeft.y, right, bottom)
+            val grow = appear(i)
+            // Translucent halo keeps labels legible over edges and neighbouring nodes.
+            drawRoundRect(
+                haloColor,
+                topLeft = Offset(left, topLeft.y),
+                size = Size(right - left, text.size.height.toFloat()),
+                cornerRadius = CornerRadius(pad * 2),
+                alpha = grow,
+            )
+            drawText(text, topLeft = topLeft, alpha = grow)
         }
     }
 }
