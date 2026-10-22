@@ -7,6 +7,9 @@ import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
@@ -24,13 +27,17 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.AssistChip
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.ListItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,9 +50,12 @@ import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -57,15 +67,19 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import us.alumino.worktime.App
 import us.alumino.worktime.R
 import us.alumino.worktime.TAG
+import us.alumino.worktime.data.LastScanSighting
 import us.alumino.worktime.data.Location
 import us.alumino.worktime.data.LocationWithBssids
 import us.alumino.worktime.data.Sightings
@@ -87,10 +101,13 @@ private class MapData(val graph: CoGraph, val solved: SolvedLayout)
 private fun MapLayout.positions(g: CoGraph): Map<String, Pair<Float, Float>> =
     g.nodes.indices.associate { g.nodes[it].bssid to (x(it) to y(it)) }
 
-/** SSID, or the last three octets of the BSSID ("dd:69:ed") for hidden networks. */
-private fun Node.label(): String = ssid.ifEmpty { bssid.takeLast(8) }
+/** The last three octets of the BSSID ("dd:69:ed"): every node's label. */
+private fun Node.shortLabel(): String = bssid.takeLast(8)
 
-/** Zoom (relative to fit-to-screen) at which node labels appear. */
+/** SSID first, if any, then the short BSSID ("Guest dd:69:ed"): the label when zoomed in. */
+private fun Node.longLabel(): String = if (ssid.isEmpty()) shortLabel() else "$ssid ${shortLabel()}"
+
+/** Zoom (relative to fit-to-screen) at which labels switch to [longLabel]. */
 private const val LABEL_ZOOM = 2f
 
 /** Duration of the move from one layout to the next. */
@@ -109,6 +126,8 @@ fun MapScreen(onBack: () -> Unit) {
     val ctx = LocalContext.current
     val store = remember { LayoutStore(ctx) }
     val locations by remember { App.instance.locations.locations() }.collectAsState(initial = emptyList())
+    val lastScan by remember { App.instance.db.sightingDao().lastScan() }.collectAsState(initial = emptyList())
+    val lastRssi = remember(lastScan) { lastScan.associate { it.bssid to it.rssi } }
 
     // Bumped by "Recompute"; each value runs the pipeline once.
     var generation by remember { mutableIntStateOf(0) }
@@ -190,10 +209,11 @@ fun MapScreen(onBack: () -> Unit) {
                 )
                 else -> {
                     Summary(d, loading)
-                    Legend(locations, other)
+                    Legend(locations, other, lastScan)
                     MapCanvas(
                         d,
                         locationOf = locationOf,
+                        lastScan = lastRssi.keys,
                         other = other,
                         selected = selected,
                         onSelect = { selected = it },
@@ -208,7 +228,7 @@ fun MapScreen(onBack: () -> Unit) {
     val node = selected
     if (d != null && node != null && node < d.graph.nodes.size) {
         ModalBottomSheet(onDismissRequest = { selected = null }) {
-            NodeSheet(d.graph, node, locations)
+            NodeSheet(d.graph, node, locations, lastRssi[d.graph.nodes[node].bssid])
         }
     }
 }
@@ -235,9 +255,9 @@ private fun Summary(d: MapData, loading: Boolean) {
     }
 }
 
-/** One chip per location, then a grey dot for undesignated BSSIDs. */
+/** One chip per location, a grey dot for undesignated BSSIDs, then the last-scan ring. */
 @Composable
-private fun Legend(locations: List<LocationWithBssids>, other: Color) {
+private fun Legend(locations: List<LocationWithBssids>, other: Color, lastScan: List<LastScanSighting>) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -255,6 +275,19 @@ private fun Legend(locations: List<LocationWithBssids>, other: Color) {
             Box(Modifier.size(10.dp).background(other, CircleShape))
             Text("other", style = MaterialTheme.typography.labelMedium)
         }
+        lastScan.firstOrNull()?.let {
+            Row(
+                Modifier.padding(start = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Box(Modifier.size(12.dp).border(2.dp, MaterialTheme.colorScheme.primary, CircleShape))
+                Text(
+                    "seen in last scan · ${Format.hm(it.scannedAtMs)}",
+                    style = MaterialTheme.typography.labelMedium,
+                )
+            }
+        }
     }
 }
 
@@ -266,6 +299,7 @@ private fun Legend(locations: List<LocationWithBssids>, other: Color) {
 private fun MapCanvas(
     d: MapData,
     locationOf: Map<String, Location>,
+    lastScan: Set<String>,
     other: Color,
     selected: Int?,
     onSelect: (Int) -> Unit,
@@ -341,10 +375,18 @@ private fun MapCanvas(
     val order = remember(g, locationOf) { g.nodes.indices.sortedBy { g.nodes[it].bssid in locationOf } }
     val edgeColor = MaterialTheme.colorScheme.onSurfaceVariant
     val ringColor = MaterialTheme.colorScheme.onSurface
+    val lastScanColor = MaterialTheme.colorScheme.primary
     val haloColor = MaterialTheme.colorScheme.surface.copy(alpha = 0.8f)
     val labelStyle = MaterialTheme.typography.labelSmall.copy(color = MaterialTheme.colorScheme.onSurface)
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
+    // Both labels of every node, measured once per graph rather than per frame.
+    val labels = remember(g, measurer, labelStyle) {
+        g.nodes.map { n ->
+            val short = measurer.measure(n.shortLabel(), labelStyle)
+            short to if (n.ssid.isEmpty()) short else measurer.measure(n.longLabel(), labelStyle)
+        }
+    }
     // Designated nodes are drawn at least this big so their location icon fits inside.
     val iconRadius = 8.dp
     // Location id -> fill colour and its icon, measured once in the on-colour.
@@ -410,7 +452,7 @@ private fun MapCanvas(
                 strokeWidth = stroke,
             )
         }
-        val showLabels = scale / fitScale >= LABEL_ZOOM
+        val longLabels = scale / fitScale >= LABEL_ZOOM
         val scansLog = ln(max(maxScans, 2).toFloat())
         for (i in order) {
             val node = g.nodes[i]
@@ -427,15 +469,20 @@ private fun MapCanvas(
             style?.second?.let { g ->
                 drawText(g, topLeft = Offset(c.x - g.size.width / 2f, c.y - g.size.height / 2f), alpha = grow)
             }
-            if (i == selected) drawCircle(ringColor, radius + 3.dp.toPx(), c, style = Stroke(2.dp.toPx()))
-            // Designated nodes always carry their location name; others are labelled only when zoomed in.
-            val text = when {
-                loc != null -> measurer.measure(loc.name, labelStyle.copy(color = style?.first ?: labelStyle.color))
-                showLabels -> measurer.measure(node.label(), labelStyle)
-                else -> null
+            // Seen in the last scan: a primary ring just outside the node; the selection ring goes outside that.
+            var outer = radius
+            if (node.bssid in lastScan) {
+                outer = radius + 4.dp.toPx()
+                drawCircle(lastScanColor, outer, c, alpha = grow, style = Stroke(2.dp.toPx()))
             }
-            if (text != null) {
-                val topLeft = Offset(c.x + radius + 3.dp.toPx(), c.y - text.size.height / 2f)
+            if (i == selected) {
+                outer += 3.dp.toPx()
+                drawCircle(ringColor, outer, c, style = Stroke(2.dp.toPx()))
+            }
+            // Every node carries its BSSID; colour and icon carry the location.
+            run {
+                val text = labels[i].let { if (longLabels) it.second else it.first }
+                val topLeft = Offset(c.x + outer + 3.dp.toPx(), c.y - text.size.height / 2f)
                 // Translucent halo keeps labels legible over edges and neighbouring nodes.
                 val pad = 2.dp.toPx()
                 drawRoundRect(
@@ -452,9 +499,12 @@ private fun MapCanvas(
 }
 
 @Composable
-private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>) {
+private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>, lastRssi: Int?) {
     val node = g.nodes[i]
-    val designated = locations.filter { l -> l.bssids.any { it.bssid == node.bssid } }.map { it.location }
+    val repo = App.instance.locations
+    val scope = rememberCoroutineScope()
+    var creating by remember { mutableStateOf(false) }
+    val (designated, others) = locations.partition { l -> l.bssids.any { it.bssid == node.bssid } }
     val neighbours = remember(g, i) {
         g.edges.filter { it.a == i || it.b == i }.sortedBy { it.distance }
     }
@@ -475,6 +525,13 @@ private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>) {
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                 }
+                lastRssi?.let {
+                    Text(
+                        "In the last scan · ${Format.dbm(it)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
                 if (designated.isEmpty()) {
                     Text(
                         "Not designated for a location",
@@ -492,8 +549,36 @@ private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>) {
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
-                        designated.forEach { LocationChip(it) }
+                        designated.forEach { l ->
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                LocationChip(l.location)
+                                IconButton(
+                                    onClick = { scope.launch { repo.removeBssid(l.location.id, node.bssid) } },
+                                    modifier = Modifier.size(32.dp),
+                                ) {
+                                    AppIcon(
+                                        R.drawable.ic_close,
+                                        contentDescription = "Remove from ${l.location.name}",
+                                        size = 16.dp,
+                                    )
+                                }
+                            }
+                        }
                     }
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    others.forEach { l ->
+                        AssistChip(
+                            onClick = { scope.launch { repo.addBssid(l.location.id, node.bssid) } },
+                            label = { Text("+ ${l.location.name}") },
+                            leadingIcon = { LocationDot(l.location, size = 18.dp) },
+                        )
+                    }
+                    AssistChip(
+                        onClick = { creating = true },
+                        label = { Text("New location…") },
+                        leadingIcon = { AppIcon(R.drawable.ic_add, contentDescription = null, size = 18.dp) },
+                    )
                 }
             }
         }
@@ -511,4 +596,46 @@ private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>) {
         }
         item(key = "end") { HorizontalDivider(Modifier.padding(top = 8.dp, bottom = 24.dp)) }
     }
+    if (creating) {
+        NewLocationDialog(
+            onDismiss = { creating = false },
+            onConfirm = { name ->
+                creating = false
+                scope.launch { repo.addBssid(repo.add(name), node.bssid) }
+            },
+        )
+    }
+}
+
+/** Name prompt for a new location that will hold the selected BSSID (as in LocationsScreen). */
+@Composable
+private fun NewLocationDialog(onDismiss: () -> Unit, onConfirm: (String) -> Unit) {
+    var name by remember { mutableStateOf("") }
+    val trimmed = name.trim()
+    val focus = remember { FocusRequester() }
+    LaunchedEffect(Unit) { focus.requestFocus() }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("New location") },
+        text = {
+            OutlinedTextField(
+                value = name,
+                onValueChange = { name = it },
+                modifier = Modifier.fillMaxWidth().focusRequester(focus),
+                label = { Text("Name") },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(
+                    capitalization = KeyboardCapitalization.Words,
+                    imeAction = ImeAction.Done,
+                ),
+                keyboardActions = KeyboardActions(onDone = { if (trimmed.isNotEmpty()) onConfirm(trimmed) }),
+            )
+        },
+        confirmButton = {
+            TextButton(onClick = { onConfirm(trimmed) }, enabled = trimmed.isNotEmpty()) { Text("Add") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("Cancel") }
+        },
+    )
 }

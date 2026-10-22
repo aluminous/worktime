@@ -52,7 +52,28 @@ interface SightingDao {
         """
     )
     suspend fun sightingsSince(sinceMs: Long): List<SightingRow>
+
+    /**
+     * The sightings of the most recent event that has any (the last scan that saw
+     * something), with that event's time; empty if there are none. Re-emits when a scan lands.
+     */
+    @Query(
+        """
+        SELECT s.bssid AS bssid, s.rssi AS rssi, e.scannedAtMs AS scannedAtMs
+        FROM bssid_sighting s
+        JOIN scan_event e ON e.id = s.eventId
+        WHERE s.eventId = (SELECT MAX(eventId) FROM bssid_sighting)
+        """
+    )
+    fun lastScan(): Flow<List<LastScanSighting>>
 }
+
+/** One network of the last scan with sightings ([SightingDao.lastScan]). */
+data class LastScanSighting(
+    val bssid: String,
+    val rssi: Int,
+    val scannedAtMs: Long,
+)
 
 /**
  * Per-BSSID aggregate over the sightings window. [ssid] is MAX(ssid), i.e. any
