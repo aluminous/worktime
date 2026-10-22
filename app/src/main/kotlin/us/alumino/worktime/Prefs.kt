@@ -77,6 +77,11 @@ class Prefs(context: Context) {
         get() = ScanPattern.fromKey(sp.getString(KEY_SCAN_PATTERN, null))
         set(value) = sp.edit().putString(KEY_SCAN_PATTERN, value.key).apply()
 
+    /** Map: draw the radios of one physical access point as one node (ApGroups). */
+    var mapGroupAps: Boolean
+        get() = sp.getBoolean(KEY_MAP_GROUP_APS, true)
+        set(value) = sp.edit().putBoolean(KEY_MAP_GROUP_APS, value).apply()
+
     fun snapshot(): Snapshot = Snapshot(enabled, aggressiveMode, targetCount, scanHours, scanPattern)
 
     /** Emits the current snapshot, then a new one after every preference change. */
@@ -99,5 +104,6 @@ class Prefs(context: Context) {
         const val KEY_LOCATIONS_SEEDED = "locations_seeded"
         const val KEY_SCAN_HOURS = "scan_hours"
         const val KEY_SCAN_PATTERN = "scan_pattern"
+        const val KEY_MAP_GROUP_APS = "map_group_aps"
     }
 }

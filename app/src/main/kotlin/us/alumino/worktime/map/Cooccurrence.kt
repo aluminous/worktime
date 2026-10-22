@@ -16,9 +16,12 @@ import kotlin.math.min
  */
 
 /**
- * One BSSID on the map. [scans] = number of usable scans it appeared in.
- * [frequencyMhz] is the most common non-zero frequency it reported (0 = unknown) and
- * [channelWidthMhz] the most common non-zero width at that frequency.
+ * One BSSID, or one physical access point when grouping is on, on the map.
+ * [bssid] is the BSSID, or the group key (lowest member) for a group of [members].
+ * [scans] = number of usable scans it appeared in. [frequencyMhz] is the most common
+ * non-zero frequency it reported (0 = unknown) and [channelWidthMhz] the most common
+ * non-zero width at that frequency; [memberFrequencies] is the same per member.
+ * [ssid] is the most recent non-empty SSID, [ssids] all of them, most recent first.
  */
 data class Node(
     val bssid: String,
@@ -27,7 +30,16 @@ data class Node(
     val bestRssi: Int,
     val frequencyMhz: Int = 0,
     val channelWidthMhz: Int = 0,
-)
+    val members: List<String> = listOf(bssid),
+    val ssids: List<String> = listOfNotNull(ssid.ifEmpty { null }),
+    val memberFrequencies: List<Int> = listOf(frequencyMhz),
+) {
+    val grouped: Boolean get() = members.size > 1
+
+    /** "dd:69:ed" for one BSSID, "dd:69:e* ·4" for a group of four. */
+    val shortLabel: String
+        get() = if (grouped) "${bssid.takeLast(8).dropLast(1)}* ·${members.size}" else bssid.takeLast(8)
+}
 
 /**
  * Two BSSIDs seen together in [count] scans. [distance] is the target distance in
@@ -71,21 +83,27 @@ object Cooccurrence {
 
     private class NodeAcc(val bssid: String) {
         var scans = 0
-        var ssid = ""
-        var ssidAtMs = Long.MIN_VALUE
         var bestRssi = Int.MIN_VALUE
+        /** SSID -> when it was last seen. */
+        val ssids = HashMap<String, Long>()
         /** (frequency, width) -> count, non-zero frequencies only. */
         val bands = HashMap<Pair<Int, Int>, Int>()
+        /** Member BSSID -> its own (frequency, width) counts. */
+        val members = HashMap<String, HashMap<Pair<Int, Int>, Int>>()
 
-        /** Most common frequency, then its most common non-zero width; ties go to the lower value. */
-        fun band(): Pair<Int, Int> {
-            val freq = bands.entries.groupBy({ it.key.first }, { it.value })
-                .mapValues { it.value.sum() }
-                .entries.sortedBy { it.key }.maxByOrNull { it.value }?.key ?: return 0 to 0
-            val width = bands.entries.filter { it.key.first == freq && it.key.second != 0 }
-                .sortedBy { it.key.second }.maxByOrNull { it.value }?.key?.second ?: 0
-            return freq to width
-        }
+        fun ssidsByRecency(): List<String> =
+            ssids.entries.sortedWith(compareByDescending<Map.Entry<String, Long>> { it.value }.thenBy { it.key })
+                .map { it.key }
+    }
+
+    /** Most common frequency, then its most common non-zero width; ties go to the lower value. */
+    private fun band(bands: Map<Pair<Int, Int>, Int>): Pair<Int, Int> {
+        val freq = bands.entries.groupBy({ it.key.first }, { it.value })
+            .mapValues { it.value.sum() }
+            .entries.sortedBy { it.key }.maxByOrNull { it.value }?.key ?: return 0 to 0
+        val width = bands.entries.filter { it.key.first == freq && it.key.second != 0 }
+            .sortedBy { it.key.second }.maxByOrNull { it.value }?.key?.second ?: 0
+        return freq to width
     }
 
     private class PairAcc {
@@ -104,30 +122,64 @@ object Cooccurrence {
         }
     }
 
-    fun build(rows: List<SightingRow>): CoGraph {
+    /**
+     * With [grouping], radios of one physical AP ([ApGroups]) become one node: each
+     * scan's sightings are remapped to their group key before anything is counted, so a
+     * scan that heard three radios of an AP counts it once, at the best of their RSSIs.
+     */
+    fun build(rows: List<SightingRow>, grouping: Boolean = false): CoGraph {
         // 1. Scans, without stale entries; a lone network says nothing about pairs.
-        val scans = rows.asSequence()
+        val raw = rows.asSequence()
             .filter { it.ageMs <= MAX_AGE_MS }
             .groupBy { it.eventId }
             .values
             .map { scan -> scan.distinctBy { it.bssid } }
             .filter { it.size >= 2 }
+        val groups = if (grouping) ApGroups.find(raw) else null
+        // (collapsed scan, its raw sightings): one sighting per node, at its best RSSI.
+        val scans = raw.map { scan ->
+            if (groups == null || groups.keyOf.isEmpty()) scan to scan
+            else scan.groupBy { groups.key(it.bssid) }
+                .map { (key, ss) -> ss.maxBy { it.rssi }.copy(bssid = key) } to scan
+        }.filter { it.first.size >= 2 }
 
         // 2. Node stats.
         val acc = HashMap<String, NodeAcc>()
-        for (scan in scans) for (s in scan) {
-            val n = acc.getOrPut(s.bssid) { NodeAcc(s.bssid) }
-            n.scans++
-            if (s.rssi > n.bestRssi) n.bestRssi = s.rssi
-            if (s.frequencyMhz != 0) n.bands.merge(s.frequencyMhz to s.channelWidthMhz, 1, Int::plus)
-            if (s.ssid.isNotEmpty() && s.scannedAtMs >= n.ssidAtMs) {
-                n.ssid = s.ssid
-                n.ssidAtMs = s.scannedAtMs
+        for ((scan, sightings) in scans) {
+            for (s in scan) {
+                val n = acc.getOrPut(s.bssid) { NodeAcc(s.bssid) }
+                n.scans++
+                if (s.rssi > n.bestRssi) n.bestRssi = s.rssi
+            }
+            for (s in sightings) {
+                val n = acc.getValue(groups?.key(s.bssid) ?: s.bssid)
+                val member = n.members.getOrPut(s.bssid) { HashMap() }
+                if (s.frequencyMhz != 0) {
+                    val band = s.frequencyMhz to s.channelWidthMhz
+                    n.bands.merge(band, 1, Int::plus)
+                    member.merge(band, 1, Int::plus)
+                }
+                if (s.ssid.isNotEmpty()) n.ssids.merge(s.ssid, s.scannedAtMs, ::maxOf)
             }
         }
         // Sorted by BSSID so the node order (and hence the layout) does not depend on row order.
         val nodes = acc.values.filter { it.scans >= MIN_SCANS }.sortedBy { it.bssid }
-            .map { a -> a.band().let { (f, w) -> Node(a.bssid, a.ssid, a.scans, a.bestRssi, f, w) } }
+            .map { a ->
+                val (f, w) = band(a.bands)
+                val members = a.members.keys.sorted()
+                val ssids = a.ssidsByRecency()
+                Node(
+                    bssid = a.bssid,
+                    ssid = ssids.firstOrNull().orEmpty(),
+                    scans = a.scans,
+                    bestRssi = a.bestRssi,
+                    frequencyMhz = f,
+                    channelWidthMhz = w,
+                    members = members,
+                    ssids = ssids,
+                    memberFrequencies = members.map { band(a.members.getValue(it)).first },
+                )
+            }
         val index = HashMap<String, Int>(nodes.size * 2).apply {
             nodes.forEachIndexed { i, n -> put(n.bssid, i) }
         }
@@ -135,7 +187,7 @@ object Cooccurrence {
         // 3. Pair stats, keyed by a * N + b with a < b.
         val n = nodes.size.toLong()
         val pairs = HashMap<Long, PairAcc>()
-        for (scan in scans) {
+        for ((scan, _) in scans) {
             val seen = scan.mapNotNull { s -> index[s.bssid]?.let { it to Radio.distanceM(s.rssi) } }
             for (x in seen.indices) for (y in x + 1 until seen.size) {
                 val (i, ri) = seen[x]

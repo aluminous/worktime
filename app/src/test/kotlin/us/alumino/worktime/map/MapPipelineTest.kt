@@ -107,4 +107,34 @@ class MapPipelineTest {
         assertTrue("warm shift ${shift(l2)}", shift(l2) < 2.0)
         assertTrue(l2.stress < cold.stress * 1.5 + 1e-3)
     }
+
+    @Test
+    fun groupingMergesRadiosOfEachAp() {
+        // Office A again, but every AP has two 2.4 GHz BSSIDs and one 5 GHz one (4 dB weaker),
+        // each with its own noise. Neighbouring APs get unrelated addresses.
+        val rnd = Random(3)
+        fun gaussian() = sqrt(-2 * kotlin.math.ln(1 - rnd.nextDouble())) * kotlin.math.cos(2 * Math.PI * rnd.nextDouble())
+        val radios = listOf(Triple('0', 2412, 0), Triple('1', 2412, 0), Triple('8', 5180, -4))
+        val rows = ArrayList<SightingRow>()
+        for (id in 1L..300L) {
+            val px = rnd.nextDouble(-5.0, 35.0)
+            val py = rnd.nextDouble(-5.0, 35.0)
+            officeA.forEachIndexed { k, ap ->
+                val d = hypot(ap.x - px, ap.y - py).coerceAtLeast(0.5)
+                val base = Radio.P0_DBM - 10 * Radio.PATH_LOSS_EXPONENT * log10(d)
+                for ((nibble, freq, offset) in radios) {
+                    val rssi = (base + offset + 4 * gaussian()).toInt()
+                    val bssid = "%02x:00:00:00:00:%c".format(k * 7 + 3, '0') + nibble
+                    if (rssi >= -88) rows += SightingRow(id, id * 1_800_000, id * 1_800_000, "scan", bssid, "", rssi, 0, freq, 0)
+                }
+            }
+        }
+        val flat = Cooccurrence.build(rows)
+        assertEquals(48, flat.nodes.size)
+        val g = Cooccurrence.build(rows, grouping = true)
+        assertEquals(16, g.nodes.size)
+        assertTrue(g.nodes.all { it.members.size == 3 })
+        assertEquals(1, g.components.size)
+        assertTrue(Layout.compute(g).stress.isFinite())
+    }
 }
