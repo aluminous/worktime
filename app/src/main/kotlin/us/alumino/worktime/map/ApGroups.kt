@@ -11,8 +11,11 @@ import kotlin.math.abs
  * address. That pattern alone is no proof (neighbouring consumer routers can have
  * consecutive addresses), so a candidate pair must also behave like one box in the
  * scans: almost always heard together ([MIN_JACCARD]) and, on the same band, at about
- * the same strength ([MAX_RSSI_DELTA_DB]). Groups are the connected components of the
- * validated pairs; everything else stays a singleton.
+ * the same strength ([MAX_RSSI_DELTA_DB]). The radios of one physical AP are all
+ * mutually co-seen, whereas a chain of neighbouring APs is not (a–b and b–c pass, a–c
+ * does not), so a group must be a clique of validated pairs: members are taken in
+ * address order and each joins the first group it validates against in full, or
+ * starts its own. Everything else stays a singleton.
  */
 object ApGroups {
     /** Shared scans over scans that saw either BSSID. */
@@ -59,24 +62,16 @@ object ApGroups {
         for (block in byBlock.values) {
             if (block.size < 2) continue
             val list = block.sorted()
-            val parent = IntArray(list.size) { it }
-            fun find(x: Int): Int {
-                var r = x
-                while (parent[r] != r) r = parent[r]
-                return r
+            val ok = HashMap<Pair<String, String>, Boolean>()
+            fun valid(x: String, y: String) = ok.getOrPut(x to y) { sameAp(seen.getValue(x), seen.getValue(y)) }
+            // Greedy cliques in address order: join the first group every member of which agrees.
+            val groups = ArrayList<MutableList<String>>()
+            for (b in list) {
+                groups.firstOrNull { g -> g.all { valid(it, b) } }?.add(b) ?: groups.add(mutableListOf(b))
             }
-            for (x in list.indices) for (y in x + 1 until list.size) {
-                if (sameAp(seen.getValue(list[x]), seen.getValue(list[y]))) {
-                    val rx = find(x)
-                    val ry = find(y)
-                    if (rx != ry) parent[maxOf(rx, ry)] = minOf(rx, ry)
-                }
-            }
-            // Roots are the lowest index of each component, i.e. its lowest BSSID.
-            list.indices.groupBy(::find).values.filter { it.size > 1 }.forEach { comp ->
-                val names = comp.map { list[it] }
-                for (b in names) keyOf[b] = names.first()
-                members[names.first()] = names
+            for (g in groups) if (g.size > 1) {
+                for (b in g) keyOf[b] = g.first()
+                members[g.first()] = g
             }
         }
         return Groups(keyOf, members)

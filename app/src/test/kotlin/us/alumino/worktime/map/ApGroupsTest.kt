@@ -78,6 +78,18 @@ class ApGroupsTest {
     }
 
     @Test
+    fun chainOfNeighboursIsNotOneGroup() {
+        // RSSI steps of 6 dB: a–b and b–c pass (6 ≤ 8), a–c does not (12).
+        val a = bssid('0')
+        val b = bssid('1')
+        val c = bssid('2')
+        val rows = (1L..10L).flatMap { e -> listOf(row(e, a, -50), row(e, b, -56), row(e, c, -62)) }
+        val g = ApGroups.find(scans(rows))
+        assertEquals(mapOf(a to listOf(a, b)), g.members)
+        assertEquals(c, g.key(c))
+    }
+
+    @Test
     fun cooccurrenceCollapsesGroups() {
         val ap = listOf('0', '1', '2').map(::bssid)
         val rows = (1L..6L).flatMap { e ->
