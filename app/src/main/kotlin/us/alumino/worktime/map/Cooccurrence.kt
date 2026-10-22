@@ -1,12 +1,12 @@
 package us.alumino.worktime.map
 
+import us.alumino.worktime.data.NodeAgg
+import us.alumino.worktime.data.PairAgg
 import us.alumino.worktime.data.SightingRow
 import kotlin.math.min
 
 /*
- * TODO (follow-ups, not implemented):
- * 1. Long-term per-pair aggregates: a `bssid_pair(a, b, count, bound2, lastMs)` table
- *    updated incrementally at scan time, so what we learned outlives the sightings window.
+ * TODO (follow-ups, not implemented; long-term per-pair aggregates are done, see Aggregates):
  * 2. Treat scans as auxiliary nodes with target distance r(rssi) to each AP they saw
  *    (sensor-network localisation). That uses RSSI as a direct constraint instead of only
  *    a pair upper bound, and repeated "same desk" scans anchor the layout.
@@ -22,6 +22,10 @@ import kotlin.math.min
  * non-zero frequency it reported (0 = unknown) and [channelWidthMhz] the most common
  * non-zero width at that frequency; [memberFrequencies] is the same per member.
  * [ssid] is the most recent non-empty SSID, [ssids] all of them, most recent first.
+ * [firstSeenMs] / [lastSeenMs] bound when it was heard (0 = unknown).
+ *
+ * Built from aggregates, [frequencyMhz] / [channelWidthMhz] are the most recent
+ * non-zero values instead, per member; a group's is its members' most common.
  */
 data class Node(
     val bssid: String,
@@ -33,6 +37,8 @@ data class Node(
     val members: List<String> = listOf(bssid),
     val ssids: List<String> = listOfNotNull(ssid.ifEmpty { null }),
     val memberFrequencies: List<Int> = listOf(frequencyMhz),
+    val firstSeenMs: Long = 0,
+    val lastSeenMs: Long = 0,
 ) {
     val grouped: Boolean get() = members.size > 1
 
@@ -84,6 +90,8 @@ object Cooccurrence {
     private class NodeAcc(val bssid: String) {
         var scans = 0
         var bestRssi = Int.MIN_VALUE
+        var firstMs = Long.MAX_VALUE
+        var lastMs = Long.MIN_VALUE
         /** SSID -> when it was last seen. */
         val ssids = HashMap<String, Long>()
         /** (frequency, width) -> count, non-zero frequencies only. */
@@ -160,6 +168,8 @@ object Cooccurrence {
                     member.merge(band, 1, Int::plus)
                 }
                 if (s.ssid.isNotEmpty()) n.ssids.merge(s.ssid, s.scannedAtMs, ::maxOf)
+                n.firstMs = min(n.firstMs, s.scannedAtMs)
+                n.lastMs = maxOf(n.lastMs, s.scannedAtMs)
             }
         }
         // Sorted by BSSID so the node order (and hence the layout) does not depend on row order.
@@ -178,6 +188,8 @@ object Cooccurrence {
                     members = members,
                     ssids = ssids,
                     memberFrequencies = members.map { band(a.members.getValue(it)).first },
+                    firstSeenMs = a.firstMs,
+                    lastSeenMs = a.lastMs,
                 )
             }
         val index = HashMap<String, Int>(nodes.size * 2).apply {
@@ -198,28 +210,90 @@ object Cooccurrence {
         }
 
         // 4. Edges.
-        val edges = pairs.entries.asSequence()
-            .filter { it.value.count >= MIN_COUNT }
-            .map { (key, p) ->
-                val a = (key / n).toInt()
-                val b = (key % n).toInt()
-                val jaccard = p.count.toDouble() / (nodes[a].scans + nodes[b].scans - p.count)
+        val edges = edges(nodes, pairs.map { (key, p) -> Triple((key / n).toInt(), (key % n).toInt(), p.count to p.min2) })
+
+        return CoGraph(nodes, edges, components(nodes.size, edges), scans.size)
+    }
+
+    /**
+     * The same graph from the long-term aggregates (map.Aggregates): [pairs] need only
+     * hold pairs with count ≥ [MIN_COUNT]; [scanCount] is passed through for the summary.
+     *
+     * With [grouping], groups come from [ApGroups.find] on the aggregates and their
+     * totals are approximated from the members' (a scan's per-AP stats are no longer at
+     * hand): a group's scans is its members' maximum, a pair of nodes' count the maximum
+     * over member pairs and its bound the minimum of their 2nd smallest bounds (never
+     * below the bound of the collapsed scans, so it stays a valid upper bound).
+     */
+    fun build(nodes: List<NodeAgg>, pairs: List<PairAgg>, grouping: Boolean = false, scanCount: Int = 0): CoGraph {
+        val groups = if (grouping) ApGroups.find(nodes, pairs) else null
+        val byKey = nodes.filter { it.scans > 0 }.groupBy { groups?.key(it.bssid) ?: it.bssid }
+        val graphNodes = byKey.entries
+            .map { (key, ms) ->
+                val members = ms.sortedBy { it.bssid }
+                // Most common member frequency, weighted by scans; ties go to the lower one.
+                val freq = members.filter { it.frequencyMhz != 0 }
+                    .groupBy { it.frequencyMhz }.mapValues { e -> e.value.sumOf { it.scans } }
+                    .entries.sortedBy { it.key }.maxByOrNull { it.value }?.key ?: 0
+                val width = members.filter { it.frequencyMhz == freq && it.channelWidthMhz != 0 }
+                    .maxByOrNull { it.scans }?.channelWidthMhz ?: 0
+                val ssids = members.filter { it.ssid.isNotEmpty() }
+                    .sortedWith(compareByDescending<NodeAgg> { it.lastSeenMs }.thenBy { it.ssid })
+                    .map { it.ssid }.distinct()
+                Node(
+                    bssid = key,
+                    ssid = ssids.firstOrNull().orEmpty(),
+                    scans = members.maxOf { it.scans },
+                    bestRssi = members.maxOf { it.bestRssi },
+                    frequencyMhz = freq,
+                    channelWidthMhz = width,
+                    members = members.map { it.bssid },
+                    ssids = ssids,
+                    memberFrequencies = members.map { it.frequencyMhz },
+                    firstSeenMs = members.minOf { it.firstSeenMs },
+                    lastSeenMs = members.maxOf { it.lastSeenMs },
+                )
+            }
+            .filter { it.scans >= MIN_SCANS }
+            .sortedBy { it.bssid }
+        val index = HashMap<String, Int>(graphNodes.size * 2).apply {
+            graphNodes.forEachIndexed { i, nd -> put(nd.bssid, i) }
+        }
+        val n = graphNodes.size.toLong()
+        // a * N + b -> (count, bound), merged over member pairs.
+        val merged = HashMap<Long, Pair<Int, Double>>()
+        for (p in pairs) {
+            if (p.count < MIN_COUNT) continue
+            val i = index[groups?.key(p.a) ?: p.a] ?: continue
+            val j = index[groups?.key(p.b) ?: p.b] ?: continue
+            if (i == j) continue
+            val key = min(i, j) * n + maxOf(i, j)
+            merged[key] = merged[key]?.let { (c, b) -> maxOf(c, p.count) to min(b, p.bound2) } ?: (p.count to p.bound2)
+        }
+        val edges = edges(graphNodes, merged.map { (key, v) -> Triple((key / n).toInt(), (key % n).toInt(), v) })
+        return CoGraph(graphNodes, edges, components(graphNodes.size, edges), scanCount)
+    }
+
+    /** Edges from (a, b, (count, 2nd smallest bound)) with a < b, sorted. */
+    private fun edges(nodes: List<Node>, pairs: List<Triple<Int, Int, Pair<Int, Double>>>): List<Edge> =
+        pairs.asSequence()
+            .filter { it.third.first >= MIN_COUNT }
+            .map { (a, b, p) ->
+                val (count, bound2) = p
+                val jaccard = count.toDouble() / (nodes[a].scans + nodes[b].scans - count)
                 Edge(
                     a = a,
                     b = b,
-                    count = p.count,
+                    count = count,
                     jaccard = jaccard,
                     // The bound is an upper bound by construction; a pair that is (almost)
                     // always heard together is likely much closer than it, so tighten it.
-                    distance = p.min2 * (1 - 0.5 * jaccard),
-                    weight = jaccard * min(1.0, p.count.toDouble() / CONFIDENT_COUNT),
+                    distance = bound2 * (1 - 0.5 * jaccard),
+                    weight = jaccard * min(1.0, count.toDouble() / CONFIDENT_COUNT),
                 )
             }
             .sortedWith(compareBy({ it.a }, { it.b }))
             .toList()
-
-        return CoGraph(nodes, edges, components(nodes.size, edges), scans.size)
-    }
 
     /** Union–find over [edges]; largest component first, ties by smallest node index. */
     private fun components(size: Int, edges: List<Edge>): List<List<Int>> {

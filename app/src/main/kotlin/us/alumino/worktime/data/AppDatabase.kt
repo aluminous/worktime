@@ -8,8 +8,9 @@ import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 
 @Database(
-    entities = [ScanEvent::class, Location::class, LocationBssid::class, ScanMatch::class, Sighting::class],
-    version = 6,
+    entities = [ScanEvent::class, Location::class, LocationBssid::class, ScanMatch::class, Sighting::class,
+        NodeAgg::class, PairAgg::class],
+    version = 7,
     exportSchema = false,
 )
 abstract class AppDatabase : RoomDatabase() {
@@ -18,6 +19,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun locationDao(): LocationDao
     abstract fun sightingDao(): SightingDao
     abstract fun dataStatsDao(): DataStatsDao
+    abstract fun aggregateDao(): AggregateDao
 
     companion object {
         /**
@@ -72,9 +74,21 @@ abstract class AppDatabase : RoomDatabase() {
             }
         }
 
+        /**
+         * v6 -> v7: the map's long-term aggregates. Created empty; App.onCreate backfills
+         * them from bssid_sighting once (Prefs.aggregatesSeeded).
+         */
+        val MIGRATION_6_7 = object : Migration(6, 7) {
+            override fun migrate(db: SupportSQLiteDatabase) {
+                db.execSQL(SQL_CREATE_BSSID_NODE)
+                db.execSQL(SQL_CREATE_BSSID_PAIR)
+            }
+        }
+
         fun build(ctx: Context): AppDatabase =
             Room.databaseBuilder(ctx.applicationContext, AppDatabase::class.java, "worktime.db")
-                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6)
+                .addMigrations(MIGRATION_1_2, MIGRATION_2_3, MIGRATION_3_4, MIGRATION_4_5, MIGRATION_5_6,
+                    MIGRATION_6_7)
                 .build()
 
         private const val SQL_CREATE_LOCATION =
@@ -87,6 +101,10 @@ abstract class AppDatabase : RoomDatabase() {
             "CREATE INDEX IF NOT EXISTS `index_scan_match_locationId` ON `scan_match` (`locationId`)"
         private const val SQL_CREATE_BSSID_SIGHTING =
             "CREATE TABLE IF NOT EXISTS `bssid_sighting` (`eventId` INTEGER NOT NULL, `bssid` TEXT NOT NULL, `ssid` TEXT NOT NULL, `rssi` INTEGER NOT NULL, `ageMs` INTEGER NOT NULL, PRIMARY KEY(`eventId`, `bssid`), FOREIGN KEY(`eventId`) REFERENCES `scan_event`(`id`) ON UPDATE NO ACTION ON DELETE CASCADE )"
+        private const val SQL_CREATE_BSSID_NODE =
+            "CREATE TABLE IF NOT EXISTS `bssid_node` (`bssid` TEXT NOT NULL, `ssid` TEXT NOT NULL, `scans` INTEGER NOT NULL, `firstSeenMs` INTEGER NOT NULL, `lastSeenMs` INTEGER NOT NULL, `bestRssi` INTEGER NOT NULL, `frequencyMhz` INTEGER NOT NULL, `channelWidthMhz` INTEGER NOT NULL, PRIMARY KEY(`bssid`))"
+        private const val SQL_CREATE_BSSID_PAIR =
+            "CREATE TABLE IF NOT EXISTS `bssid_pair` (`a` TEXT NOT NULL, `b` TEXT NOT NULL, `count` INTEGER NOT NULL, `bound1` REAL NOT NULL, `bound2` REAL NOT NULL, `sameBandCount` INTEGER NOT NULL, `deltaSumDb` REAL NOT NULL, `lastSeenMs` INTEGER NOT NULL, PRIMARY KEY(`a`, `b`))"
         private const val SQL_INDEX_BSSID_SIGHTING_BSSID =
             "CREATE INDEX IF NOT EXISTS `index_bssid_sighting_bssid` ON `bssid_sighting` (`bssid`)"
     }

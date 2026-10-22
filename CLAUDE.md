@@ -60,6 +60,7 @@ Full checklist: "Verification" section of the plan. Quick pointers:
 - Notification channel `App.CHANNEL_SCAN` ("slot_scan") is created in `App.onCreate`.
 - BSSIDs are stored and compared lowercase.
 - `bssid_sighting` keeps every network seen by service scans for `Sightings.WINDOW_DAYS`.
+- The map reads the long-term aggregates `bssid_node` / `bssid_pair` (`map/Aggregates`, upserted per scan in the sightings' transaction, nodes pruned after 365 days); `Aggregates.rebuild` recreates them from raw sightings (startup backfill, map ⋮ "Rebuild map data"); `--ei bench 50` on `DebugTriggerReceiver` times a 1 225-pair update.
 - Settings' "Stored data" counts come from `DataStatsDao` (read-only aggregate `Flow`s; no entities).
 - Locations are shown as `LocationChip` / `LocationDot` (colour + icon from
   `ui/LocationStyle`). Location icons are monotone Unicode symbols, never

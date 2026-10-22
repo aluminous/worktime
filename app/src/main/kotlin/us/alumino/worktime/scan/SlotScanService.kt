@@ -10,7 +10,9 @@ import android.content.pm.ServiceInfo
 import android.location.LocationManager
 import android.os.IBinder
 import android.os.PowerManager
+import android.os.SystemClock
 import android.util.Log
+import androidx.room.withTransaction
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +30,7 @@ import us.alumino.worktime.data.ScanEvent
 import us.alumino.worktime.data.ScanMatch
 import us.alumino.worktime.data.Sighting
 import us.alumino.worktime.data.Sightings
+import us.alumino.worktime.map.Aggregates
 import us.alumino.worktime.schedule.AlarmScheduler
 import java.time.Instant
 import java.time.ZoneId
@@ -184,8 +187,19 @@ class SlotScanService : Service() {
             )
         }
         val db = App.instance.db
-        db.scanEventDao().insertWithMatches(event, rows, sightings)
-        db.sightingDao().pruneBefore(Sightings.windowStartMs())
+        // The map's long-term aggregates move with the sightings, in the same transaction.
+        val (nodeAggs, pairAggs) = Aggregates.scan(scannedAt, sightings)
+        var aggMs = 0L
+        val pruned = db.withTransaction {
+            db.scanEventDao().insertWithMatches(event, rows, sightings)
+            db.sightingDao().pruneBefore(Sightings.windowStartMs())
+            val start = SystemClock.elapsedRealtime()
+            db.aggregateDao().record(nodeAggs, pairAggs)
+            db.aggregateDao().pruneBefore(Aggregates.ttlStartMs()).also {
+                aggMs = SystemClock.elapsedRealtime() - start
+            }
+        }
+        Log.i(TAG, "aggregates: ${nodeAggs.size} nodes, ${pairAggs.size} pairs, pruned $pruned in $aggMs ms")
         Log.i(
             TAG,
             "scan slot=${Instant.ofEpochMilli(slotStartMs)} off=$offsetMin source=$source " +

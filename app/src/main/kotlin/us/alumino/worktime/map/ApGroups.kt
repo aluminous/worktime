@@ -1,5 +1,7 @@
 package us.alumino.worktime.map
 
+import us.alumino.worktime.data.NodeAgg
+import us.alumino.worktime.data.PairAgg
 import us.alumino.worktime.data.SightingRow
 import kotlin.math.abs
 
@@ -20,7 +22,10 @@ import kotlin.math.abs
 object ApGroups {
     /** Shared scans over scans that saw either BSSID. */
     const val MIN_JACCARD = 0.8
-    /** Median |rssi_a − rssi_b| over shared scans where both were on the same band. */
+    /**
+     * Median |rssi_a − rssi_b| over shared scans where both were on the same band
+     * (the mean, from the aggregates).
+     */
     const val MAX_RSSI_DELTA_DB = 8
     /** Fewer shared scans than this prove nothing. */
     const val MIN_SHARED = 5
@@ -57,14 +62,36 @@ object ApGroups {
             for (s in scan) if (s.bssid in candidates) seen.getOrPut(s.bssid) { HashMap() }[i] = s
         }
 
+        return cliques(byBlock.values) { x, y -> sameAp(seen.getValue(x), seen.getValue(y)) }
+    }
+
+    /**
+     * The same from the long-term aggregates: Jaccard from the pair's count and the
+     * nodes' scans, the mean of |Δrssi| over same-band shared scans instead of the median.
+     */
+    fun find(nodes: List<NodeAgg>, pairs: List<PairAgg>): Groups {
+        val byBlock = HashMap<String, MutableSet<String>>()
+        for (n in nodes) if (n.scans > 0) block(n.bssid)?.let { byBlock.getOrPut(it) { HashSet() } += n.bssid }
+        if (byBlock.values.none { it.size > 1 }) return Groups(emptyMap(), emptyMap())
+        val scans = nodes.associate { it.bssid to it.scans }
+        val pairOf = pairs.filter { block(it.a) != null && block(it.a) == block(it.b) }.associateBy { it.a to it.b }
+        return cliques(byBlock.values) { x, y ->
+            val p = pairOf[minOf(x, y) to maxOf(x, y)]
+            p != null && p.count >= MIN_SHARED &&
+                p.count.toDouble() / (scans.getValue(x) + scans.getValue(y) - p.count) >= MIN_JACCARD &&
+                (p.sameBandCount == 0 || p.deltaSumDb / p.sameBandCount <= MAX_RSSI_DELTA_DB)
+        }
+    }
+
+    /** Greedy cliques per block in address order: join the first group every member of which agrees. */
+    private fun cliques(blocks: Collection<Set<String>>, sameAp: (String, String) -> Boolean): Groups {
         val keyOf = HashMap<String, String>()
         val members = HashMap<String, List<String>>()
-        for (block in byBlock.values) {
+        for (block in blocks) {
             if (block.size < 2) continue
             val list = block.sorted()
             val ok = HashMap<Pair<String, String>, Boolean>()
-            fun valid(x: String, y: String) = ok.getOrPut(x to y) { sameAp(seen.getValue(x), seen.getValue(y)) }
-            // Greedy cliques in address order: join the first group every member of which agrees.
+            fun valid(x: String, y: String) = ok.getOrPut(x to y) { sameAp(x, y) }
             val groups = ArrayList<MutableList<String>>()
             for (b in list) {
                 groups.firstOrNull { g -> g.all { valid(it, b) } }?.add(b) ?: groups.add(mutableListOf(b))

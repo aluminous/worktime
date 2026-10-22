@@ -90,6 +90,7 @@ import us.alumino.worktime.data.LastScanSighting
 import us.alumino.worktime.data.Location
 import us.alumino.worktime.data.LocationWithBssids
 import us.alumino.worktime.data.Sightings
+import us.alumino.worktime.map.Aggregates
 import us.alumino.worktime.map.CoGraph
 import us.alumino.worktime.map.Communities
 import us.alumino.worktime.map.Cooccurrence
@@ -106,8 +107,11 @@ import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 
-/** The graph and its per-component layouts; packing to the canvas happens in [MapCanvas]. */
-private class MapData(val graph: CoGraph, val solved: SolvedLayout)
+/**
+ * The graph and its per-component layouts; packing to the canvas happens in [MapCanvas].
+ * [sinceMs] is the earliest first sighting in the aggregates (the map's horizon).
+ */
+private class MapData(val graph: CoGraph, val solved: SolvedLayout, val sinceMs: Long?)
 
 /** Packed positions (metres) by BSSID: what [Layout.align] fits a new solve to. */
 private fun MapLayout.positions(g: CoGraph): Map<String, Pair<Float, Float>> =
@@ -134,12 +138,29 @@ private const val EXPAND_MS = 350
 /** Duration of the move from one layout to the next. */
 private const val MOVE_MS = 600
 
+/*
+ * Recency fading: places not visited lately recede but stay readable (the map keeps
+ * them for a year). Fully opaque within FADE_START_DAYS, linear down to FADE_MIN_ALPHA
+ * at FADE_END_DAYS, flat after that.
+ */
+private const val FADE_START_DAYS = 2f
+private const val FADE_END_DAYS = 30f
+private const val FADE_MIN_ALPHA = 0.4f
+
+/** Alpha for a node last heard at [lastSeenMs] (0 = unknown, drawn as fresh). */
+private fun fade(lastSeenMs: Long, nowMs: Long): Float {
+    if (lastSeenMs <= 0) return 1f
+    val days = (nowMs - lastSeenMs) / 86_400_000f
+    val t = ((days - FADE_START_DAYS) / (FADE_END_DAYS - FADE_START_DAYS)).coerceIn(0f, 1f)
+    return 1f - t * (1f - FADE_MIN_ALPHA)
+}
+
 private fun lerp(a: Float, b: Float, t: Float) = a + (b - a) * t
 private fun lerp(a: Offset, b: Offset, t: Float) = a + (b - a) * t
 
 /**
- * Experimental map of every BSSID in the sightings window: access points heard
- * together are drawn close, groups never heard together are drawn apart.
+ * Experimental map of every BSSID in the long-term aggregates (map.Aggregates): access
+ * points heard together are drawn close, groups never heard together are drawn apart.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -162,6 +183,9 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
     var generation by remember { mutableIntStateOf(0) }
     var grouping by remember { mutableStateOf(App.instance.prefs.mapGroupAps) }
     var menuOpen by remember { mutableStateOf(false) }
+    var confirmRebuild by remember { mutableStateOf(false) }
+    var rebuilding by remember { mutableStateOf(false) }
+    val screenScope = rememberCoroutineScope()
     var data by remember { mutableStateOf<MapData?>(null) }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
@@ -170,11 +194,15 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
     LaunchedEffect(generation) {
         loading = true
         try {
-            val rows = App.instance.db.sightingDao().sightingsSince(Sightings.windowStartMs())
+            val dao = App.instance.db.aggregateDao()
+            val nodes = dao.nodes()
+            val pairs = dao.pairs(Cooccurrence.MIN_COUNT)
+            val sinceMs = nodes.minOfOrNull { it.firstSeenMs }
+            val scanCount = dao.scanCount(sinceMs ?: 0)
             val old = data
-            // O(k²) pairs per scan and O(n²) per layout iteration: keep it off the main thread.
+            // O(pairs) to build and O(n²) per layout iteration: keep it off the main thread.
             data = withContext(Dispatchers.Default) {
-                val graph = Cooccurrence.build(rows, grouping)
+                val graph = Cooccurrence.build(nodes, pairs, grouping, scanCount)
                 val stored = store.load()
                 // Turn each group to match the picture on screen (or the stored one), so a
                 // recompute from MDS does not come out rotated or mirrored.
@@ -183,7 +211,7 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
                 val solved = Layout.align(previous, Layout.solve(graph, stored))
                 // Stored positions only matter within a component, so any packing will do.
                 store.save(graph, Layout.pack(solved, 1.0))
-                MapData(graph, solved)
+                MapData(graph, solved, sinceMs)
             }
             failed = false
         } catch (e: CancellationException) {
@@ -246,6 +274,14 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
                                     generation++
                                 },
                             )
+                            DropdownMenuItem(
+                                text = { Text("Rebuild map data") },
+                                enabled = !loading && !rebuilding,
+                                onClick = {
+                                    menuOpen = false
+                                    confirmRebuild = true
+                                },
+                            )
                         }
                     }
                 },
@@ -266,11 +302,11 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
                 d.graph.nodes.isEmpty() -> EmptyState(
                     R.drawable.ic_map,
                     title = "No sightings yet",
-                    body = "The map is built from the networks that scheduled scans saw in the last " +
-                        "${Sightings.WINDOW_DAYS} days. A network needs to show up in two scans.",
+                    body = "The map is built from the networks that scheduled scans saw. " +
+                        "A network needs to show up in two scans.",
                 )
                 else -> {
-                    Summary(d, loading)
+                    Summary(d, loading || rebuilding)
                     if (slotEmpty) {
                         Text(
                             "No scan results stored for this slot",
@@ -294,6 +330,41 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
         }
     }
 
+    if (confirmRebuild) {
+        AlertDialog(
+            onDismissRequest = { confirmRebuild = false },
+            title = { Text("Rebuild map data?") },
+            text = {
+                Text(
+                    "Recomputes the map's long-term data from the raw sightings of the last " +
+                        "${Sightings.WINDOW_DAYS} days. Everything the map learned before that is lost.",
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    confirmRebuild = false
+                    rebuilding = true
+                    screenScope.launch {
+                        try {
+                            val (nodes, pairs) = withContext(Dispatchers.IO) { Aggregates.rebuild(App.instance.db) }
+                            Log.i(TAG, "aggregates: rebuilt $nodes nodes, $pairs pairs")
+                        } catch (e: CancellationException) {
+                            throw e
+                        } catch (e: Exception) {
+                            Log.e(TAG, "aggregates: rebuild failed", e)
+                        }
+                        rebuilding = false
+                        selected = null
+                        generation++
+                    }
+                }) { Text("Rebuild") }
+            },
+            dismissButton = {
+                TextButton(onClick = { confirmRebuild = false }) { Text("Cancel") }
+            },
+        )
+    }
+
     val d = data
     val node = selected
     if (d != null && node != null && node < d.graph.nodes.size) {
@@ -314,7 +385,8 @@ private fun Summary(d: MapData, loading: Boolean) {
     Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
         Text(
             "${g.scanCount} scans · ${Format.bssids(bssids)}$aps · " +
-                if (groups == 1) "1 group" else "$groups groups",
+                (if (groups == 1) "1 group" else "$groups groups") +
+                (d.sinceMs?.let { " · since ${Format.day(it)}" } ?: ""),
             style = MaterialTheme.typography.bodyMedium,
         )
         Text(
@@ -458,6 +530,11 @@ private fun MapCanvas(
     }
 
     val maxScans = remember(g) { g.nodes.maxOfOrNull { it.scans } ?: 1 }
+    // Recency alpha per node (see [fade]); fixed per graph, which is rebuilt on every open.
+    val faded = remember(g) {
+        val now = System.currentTimeMillis()
+        FloatArray(g.nodes.size) { fade(g.nodes[it].lastSeenMs, now) }
+    }
     // Designated nodes are drawn last, so their colour and icon stay on top in dense clusters.
     val order = remember(g, locationOf) { g.nodes.indices.sortedBy { g.nodes[it].bssid in locationOf } }
     // Label priority: selected, ringed, designated, then most scans.
@@ -679,7 +756,8 @@ private fun MapCanvas(
         val bundled = HashMap<Long, Float>()
         val ends = (n + communities.size).toLong()
         for (e in g.edges) {
-            var alpha = (0.15f + 0.6f * e.weight.toFloat()).coerceAtMost(1f) * min(appear(e.a), appear(e.b))
+            var alpha = (0.15f + 0.6f * e.weight.toFloat()).coerceAtMost(1f) * min(appear(e.a), appear(e.b)) *
+                min(faded[e.a], faded[e.b])
             val ca = communityOf[e.a]
             val cb = communityOf[e.b]
             if (ca == cb) {
@@ -711,7 +789,7 @@ private fun MapCanvas(
             var r = radius
             if (c.x < -r || c.y < -r || c.x > size.width + r || c.y > size.height + r) continue
             val members = communities[ci]
-            val alpha = members.maxOf { appear(it) } * (1f - p[ci])
+            val alpha = members.maxOf { appear(it) } * members.maxOf { faded[it] } * (1f - p[ci])
             drawCircle(bubbleFill, r, c, alpha = alpha)
             drawCircle(bubbleStroke, r, c, alpha = alpha, style = Stroke(1.5.dp.toPx()))
             counts[ci]?.let { text ->
@@ -759,9 +837,9 @@ private fun MapCanvas(
             if (style?.second != null) radius = max(radius, iconRadius.toPx())
             radius *= grow
             if (c.x < -radius || c.y < -radius || c.x > size.width + radius || c.y > size.height + radius) continue
-            drawCircle(style?.first ?: other, radius, c, alpha = grow)
+            drawCircle(style?.first ?: other, radius, c, alpha = grow * faded[i])
             style?.second?.let { g ->
-                drawText(g, topLeft = Offset(c.x - g.size.width / 2f, c.y - g.size.height / 2f), alpha = grow)
+                drawText(g, topLeft = Offset(c.x - g.size.width / 2f, c.y - g.size.height / 2f), alpha = grow * faded[i])
             }
             // Seen in the last scan: a primary ring just outside the node; the selection ring goes outside that.
             var r = radius
@@ -801,7 +879,7 @@ private fun MapCanvas(
                 cornerRadius = CornerRadius(pad * 2),
                 alpha = grow,
             )
-            drawText(text, topLeft = topLeft, alpha = grow)
+            drawText(text, topLeft = topLeft, alpha = grow * faded[i])
         }
     }
 }
@@ -842,6 +920,13 @@ private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>, l
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
+                if (node.lastSeenMs > 0) {
+                    Text(
+                        "First seen ${Format.day(node.firstSeenMs)} · last seen ${Format.next(node.lastSeenMs)}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
                 Format.bandWidth(node.frequencyMhz, node.channelWidthMhz)?.let {
                     Text(
                         it,

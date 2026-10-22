@@ -10,6 +10,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import us.alumino.worktime.data.AppDatabase
 import us.alumino.worktime.data.LocationRepository
+import us.alumino.worktime.map.Aggregates
 
 const val TAG = "WorkTime"
 
@@ -36,6 +37,15 @@ class App : Application() {
                 locations.ensureSeeded()
             } catch (e: Exception) {
                 Log.e(TAG, "locations: seeding failed", e)
+            }
+            if (!prefs.aggregatesSeeded) {
+                try {
+                    val (nodes, pairs) = Aggregates.rebuild(db)
+                    prefs.aggregatesSeeded = true
+                    Log.i(TAG, "aggregates: seeded $nodes nodes, $pairs pairs")
+                } catch (e: Exception) {
+                    Log.e(TAG, "aggregates: seeding failed", e)
+                }
             }
         }
     }

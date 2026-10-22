@@ -78,7 +78,7 @@ class CooccurrenceTest {
         val ab = g.edge("a", "b")!!
         assertEquals(2.0 / (5 + 2 - 2), ab.jaccard, 1e-9)
         val a = g.nodes.first { it.bssid == "a" }
-        assertEquals(Node("a", "Office", 5, -50, 0, 0), a)
+        assertEquals(Node("a", "Office", 5, -50, 0, 0, firstSeenMs = 1000, lastSeenMs = 5000), a)
     }
 
     @Test

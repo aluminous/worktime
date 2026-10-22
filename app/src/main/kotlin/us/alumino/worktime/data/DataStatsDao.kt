@@ -10,6 +10,9 @@ data class EventStats(val count: Int, val matched: Int, val oldestMs: Long?)
 /** Sighting rows and the oldest scan they belong to (null when empty). */
 data class SightingStats(val count: Int, val oldestMs: Long?)
 
+/** Map aggregates: access points, pairs and the earliest first sighting (null when empty). */
+data class AggregateStats(val nodes: Int, val pairs: Int, val sinceMs: Long?)
+
 /** Locations and distinct designated BSSIDs. */
 data class LocationStats(val locations: Int, val bssids: Int)
 
@@ -28,6 +31,12 @@ interface DataStatsDao {
             "FROM bssid_sighting s JOIN scan_event e ON e.id = s.eventId"
     )
     fun sightingStats(): Flow<SightingStats>
+
+    @Query(
+        "SELECT (SELECT COUNT(*) FROM bssid_node) AS nodes, (SELECT COUNT(*) FROM bssid_pair) AS pairs, " +
+            "(SELECT MIN(firstSeenMs) FROM bssid_node) AS sinceMs"
+    )
+    fun aggregateStats(): Flow<AggregateStats>
 
     @Query(
         "SELECT (SELECT COUNT(*) FROM location) AS locations, " +

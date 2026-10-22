@@ -93,9 +93,10 @@ fun SettingsScreen(
     val eventStats by remember { stats.eventStats() }.collectAsState(initial = null)
     val sightingStats by remember { stats.sightingStats() }.collectAsState(initial = null)
     val locationStats by remember { stats.locationStats() }.collectAsState(initial = null)
+    val aggregateStats by remember { stats.aggregateStats() }.collectAsState(initial = null)
     var dbBytes by remember { mutableStateOf<Long?>(null) }
     // Re-read on open and whenever the counts change (a few stat() calls).
-    LaunchedEffect(eventStats, sightingStats, locationStats) {
+    LaunchedEffect(eventStats, sightingStats, locationStats, aggregateStats) {
         dbBytes = withContext(Dispatchers.IO) { databaseBytes(ctx) }
     }
 
@@ -225,6 +226,16 @@ fun SettingsScreen(
                     title = "Sightings",
                     summary = sightingStats?.let {
                         "${it.count} rows" + oldestSuffix(it.oldestMs) + " · kept ${Sightings.WINDOW_DAYS} days"
+                    },
+                )
+            }
+            item(key = "stored-map") {
+                InfoItem(
+                    icon = R.drawable.ic_map,
+                    title = "Map data",
+                    summary = aggregateStats?.let {
+                        "${it.nodes} access points · ${it.pairs} pairs" +
+                            (it.sinceMs?.let { ms -> " · since ${Format.day(ms)}" } ?: "")
                     },
                 )
             }

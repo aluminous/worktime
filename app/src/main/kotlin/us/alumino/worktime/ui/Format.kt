@@ -21,6 +21,9 @@ object Format {
     fun day(localDate: String): String =
         runCatching { LocalDate.parse(localDate).format(dayFmt) }.getOrDefault(localDate)
 
+    /** Epoch ms -> "Thu, Oct 8". */
+    fun day(ms: Long): String = zoned(ms).format(dayFmt)
+
     /** "08:00" */
     fun hm(ms: Long): String = zoned(ms).format(hmFmt)
 
