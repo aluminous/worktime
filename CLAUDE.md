@@ -60,6 +60,7 @@ Full checklist: "Verification" section of the plan. Quick pointers:
 - Notification channel `App.CHANNEL_SCAN` ("slot_scan") is created in `App.onCreate`.
 - BSSIDs are stored and compared lowercase.
 - `bssid_sighting` keeps every network seen by service scans for `Sightings.WINDOW_DAYS`.
+- Settings' "Stored data" counts come from `DataStatsDao` (read-only aggregate `Flow`s; no entities).
 - Locations are shown as `LocationChip` / `LocationDot` (colour + icon from
   `ui/LocationStyle`). Location icons are monotone Unicode symbols, never
   emoji (`Emoji=Yes` glyphs render in colour); check new ones on the emulator.

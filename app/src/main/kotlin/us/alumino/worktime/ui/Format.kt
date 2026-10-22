@@ -99,6 +99,13 @@ object Format {
         else -> "${band(frequencyMhz)} · $channelWidthMhz MHz"
     }
 
+    /** "512 B", "3.4 KB", "1.4 MB" (1024-based, one decimal from KB up). */
+    fun bytes(n: Long): String = when {
+        n < 1024 -> "$n B"
+        n < 1024 * 1024 -> String.format(Locale.getDefault(), "%.1f KB", n / 1024.0)
+        else -> String.format(Locale.getDefault(), "%.1f MB", n / (1024.0 * 1024.0))
+    }
+
     /** Signed integer with typographic minus: "−1", "0", "+1" (plus optional). */
     fun signed(n: Int, plus: Boolean = true): String = when {
         n < 0 -> "−${-n}"

@@ -31,6 +31,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -42,13 +43,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import us.alumino.worktime.App
 import us.alumino.worktime.R
 import us.alumino.worktime.data.LocationWithBssids
+import us.alumino.worktime.data.Sightings
 import us.alumino.worktime.scan.SlotScanService
 import us.alumino.worktime.schedule.AlarmScheduler
 import us.alumino.worktime.schedule.ScanPattern
+import java.io.File
+import java.time.Instant
+import java.time.ZoneId
 
 /** Slot coverage of the selected hours: "08:00–22:30", or several runs joined by ", ". */
 private fun hoursSummary(hours: Set<Int>): String {
@@ -81,6 +88,16 @@ fun SettingsScreen(
     val snapshot by remember { prefs.flow() }.collectAsState(initial = prefs.snapshot())
     val locations by remember { App.instance.locations.locations() }.collectAsState(initial = null)
     val reschedule = { AlarmScheduler.ensureNextAlarm(ctx) }
+
+    val stats = remember { App.instance.db.dataStatsDao() }
+    val eventStats by remember { stats.eventStats() }.collectAsState(initial = null)
+    val sightingStats by remember { stats.sightingStats() }.collectAsState(initial = null)
+    val locationStats by remember { stats.locationStats() }.collectAsState(initial = null)
+    var dbBytes by remember { mutableStateOf<Long?>(null) }
+    // Re-read on open and whenever the counts change (a few stat() calls).
+    LaunchedEffect(eventStats, sightingStats, locationStats) {
+        dbBytes = withContext(Dispatchers.IO) { databaseBytes(ctx) }
+    }
 
     var editingHours by rememberSaveable { mutableStateOf(false) }
     var editingPattern by rememberSaveable { mutableStateOf(false) }
@@ -192,6 +209,43 @@ fun SettingsScreen(
                 )
             }
 
+            item(key = "stored-header") { SectionHeader("Stored data") }
+            item(key = "stored-events") {
+                InfoItem(
+                    icon = R.drawable.ic_list,
+                    title = "Scan events",
+                    summary = eventStats?.let {
+                        "${it.count} events · matched ${it.matched}" + oldestSuffix(it.oldestMs)
+                    },
+                )
+            }
+            item(key = "stored-sightings") {
+                InfoItem(
+                    icon = R.drawable.ic_wifi,
+                    title = "Sightings",
+                    summary = sightingStats?.let {
+                        "${it.count} rows" + oldestSuffix(it.oldestMs) + " · kept ${Sightings.WINDOW_DAYS} days"
+                    },
+                )
+            }
+            item(key = "stored-size") {
+                InfoItem(
+                    icon = R.drawable.ic_database,
+                    title = "Database size",
+                    summary = dbBytes?.let { Format.bytes(it) },
+                )
+            }
+            item(key = "stored-locations") {
+                InfoItem(
+                    icon = R.drawable.ic_location,
+                    title = "Locations / BSSIDs",
+                    summary = locationStats?.let {
+                        (if (it.locations == 1) "1 location" else "${it.locations} locations") +
+                            " · " + Format.bssids(it.bssids)
+                    },
+                )
+            }
+
             if (permissions.allRequiredOk) permissionsSection(permissions, onPermissionsChanged)
         }
     }
@@ -232,6 +286,19 @@ private fun locationsSummary(locations: List<LocationWithBssids>?, targetCount: 
     else -> locations.joinToString(", ") { "${it.location.name} (${it.bssids.size})" }
 }
 
+/** " · oldest Tue, Oct 6 09:00", or "" when there is nothing stored. */
+private fun oldestSuffix(oldestMs: Long?): String {
+    if (oldestMs == null) return ""
+    val date = Instant.ofEpochMilli(oldestMs).atZone(ZoneId.systemDefault()).toLocalDate().toString()
+    return " · oldest ${Format.day(date)} ${Format.hm(oldestMs)}"
+}
+
+/** worktime.db plus its -wal / -shm files, in bytes (missing files count 0). */
+private fun databaseBytes(ctx: android.content.Context): Long {
+    val db = ctx.getDatabasePath("worktime.db")
+    return listOf(db, File(db.path + "-wal"), File(db.path + "-shm")).sumOf { if (it.exists()) it.length() else 0L }
+}
+
 @Composable
 private fun RowIcon(@DrawableRes icon: Int) {
     AppIcon(icon, contentDescription = null, tint = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -269,6 +336,16 @@ private fun NavItem(
         },
         leadingContent = { RowIcon(icon) },
         modifier = Modifier.clickable(onClick = onClick),
+    )
+}
+
+/** Read-only row; a null [summary] (still loading) keeps the row height stable. */
+@Composable
+private fun InfoItem(@DrawableRes icon: Int, title: String, summary: String?) {
+    ListItem(
+        headlineContent = { Text(title) },
+        supportingContent = { Text(summary ?: "\u00A0") },
+        leadingContent = { RowIcon(icon) },
     )
 }
 

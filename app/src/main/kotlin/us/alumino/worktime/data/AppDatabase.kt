@@ -17,6 +17,7 @@ abstract class AppDatabase : RoomDatabase() {
     abstract fun scanEventDao(): ScanEventDao
     abstract fun locationDao(): LocationDao
     abstract fun sightingDao(): SightingDao
+    abstract fun dataStatsDao(): DataStatsDao
 
     companion object {
         /**
