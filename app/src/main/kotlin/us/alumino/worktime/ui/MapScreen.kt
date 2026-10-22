@@ -112,11 +112,8 @@ private class MapData(val graph: CoGraph, val solved: SolvedLayout)
 private fun MapLayout.positions(g: CoGraph): Map<String, Pair<Float, Float>> =
     g.nodes.indices.associate { g.nodes[it].bssid to (x(it) to y(it)) }
 
-/** The last three octets of the BSSID ("dd:69:ed"): every node's label. */
-private fun Node.shortLabel(): String = bssid.takeLast(8)
-
-/** SSID first, if any, then the short BSSID ("Guest dd:69:ed"): the label when zoomed in. */
-private fun Node.longLabel(): String = if (ssid.isEmpty()) shortLabel() else "$ssid ${shortLabel()}"
+/** SSID first, if any, then [Node.shortLabel] ("Guest dd:69:ed"): the label when zoomed in. */
+private fun Node.longLabel(): String = if (ssid.isEmpty()) shortLabel else "$ssid $shortLabel"
 
 /** Zoom (relative to fit-to-screen) at which labels switch to [longLabel]. */
 private const val LABEL_ZOOM = 2f
@@ -491,7 +488,7 @@ private fun MapCanvas(
     // Both labels of every node, measured once per graph rather than per frame.
     val labels = remember(g, measurer, labelStyle) {
         g.nodes.map { n ->
-            val short = measurer.measure(n.shortLabel(), labelStyle)
+            val short = measurer.measure(n.shortLabel, labelStyle)
             short to if (n.ssid.isEmpty()) short else measurer.measure(n.longLabel(), labelStyle)
         }
     }
