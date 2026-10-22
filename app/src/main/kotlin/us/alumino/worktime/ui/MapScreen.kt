@@ -104,6 +104,7 @@ import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
+import kotlin.math.sqrt
 
 /** The graph and its per-component layouts; packing to the canvas happens in [MapCanvas]. */
 private class MapData(val graph: CoGraph, val solved: SolvedLayout)
@@ -126,6 +127,9 @@ private const val EXPAND_DP = 120
 
 /** Share of the canvas width a tapped bubble's community is zoomed to fill (well past [EXPAND_DP]). */
 private const val BUBBLE_FILL = 0.6f
+
+/** Duration of a community's bubble ↔ nodes transition. */
+private const val EXPAND_MS = 350
 
 /** Duration of the move from one layout to the next. */
 private const val MOVE_MS = 600
@@ -470,9 +474,13 @@ private fun MapCanvas(
     val communityOf = remember(communities) {
         IntArray(g.nodes.size).also { a -> communities.forEachIndexed { ci, c -> c.forEach { a[it] = ci } } }
     }
-    // Which communities are drawn as bubbles, kept across frames for the hysteresis. Only
+    // Which communities should be bubbles, kept across frames for the hysteresis. Only
     // drawing and taps read it, so a plain array (no recomposition) is enough.
     val collapsed = remember(communities) { BooleanArray(communities.size) }
+    // Whether [collapsed] has been decided once: the first decision snaps instead of animating.
+    val decided = remember(communities) { BooleanArray(communities.size) }
+    // Per community: 0 = drawn as a bubble, 1 = drawn as its nodes; animates between the two.
+    val expansion = remember(communities) { List(communities.size) { Animatable(1f) } }
     val scope = rememberCoroutineScope()
     var zoomJob by remember { mutableStateOf<Job?>(null) }
     val edgeColor = MaterialTheme.colorScheme.onSurfaceVariant
@@ -499,7 +507,7 @@ private fun MapCanvas(
     // Designated nodes are drawn at least this big so their location icon fits inside.
     val iconRadius = 8.dp
     // Location dots along a bubble's bottom edge.
-    val dotRadius = 6.dp
+    val dotRadius = 5.dp
     // Location id -> fill colour and its icon, measured once in the on-colour (node and bubble-dot size).
     val styles = remember(locationOf, measurer, density, other) {
         fun glyph(icon: String, on: Color, radius: Dp) = icon.takeIf { it.isNotEmpty() }?.let {
@@ -536,7 +544,20 @@ private fun MapCanvas(
         val centre = Offset((minX + maxX) / 2f, (minY + maxY) / 2f)
         return centre to c.maxOf { (pos(it) - centre).getDistance() }
     }
-    fun bubbleRadius(worldRadius: Float) = with(density) { max(14.dp.toPx(), worldRadius * scale + 6.dp.toPx()) }
+    /** World centroid of community [ci]: where its bubble sits. */
+    fun centroidOf(ci: Int, pos: (Int) -> Offset): Offset {
+        val c = communities[ci]
+        var x = 0f
+        var y = 0f
+        for (i in c) pos(i).let { x += it.x; y += it.y }
+        return Offset(x / c.size, y / c.size)
+    }
+    /** Bubble radius in px: grows slowly with the member count, independent of zoom. */
+    fun bubbleRadius(ci: Int) = with(density) {
+        (12f + 2.5f * sqrt(communities[ci].size.toFloat())).coerceIn(14f, 30f).dp.toPx()
+    }
+    // A community counts as a bubble for taps until it is half-way expanded.
+    fun isBubble(ci: Int) = communities[ci].size > 1 && expansion[ci].value < 0.5f
 
     Canvas(
         modifier
@@ -558,10 +579,9 @@ private fun MapCanvas(
                     var bubble = -1
                     var bubbleDist = Float.MAX_VALUE
                     for (ci in communities.indices) {
-                        if (!collapsed[ci]) continue
-                        val (wc, wr) = circleOf(ci, final)
-                        val dist = (offset + wc * scale - pos).getDistance()
-                        if (dist <= bubbleRadius(wr) + 4.dp.toPx() && dist < bubbleDist) {
+                        if (!isBubble(ci)) continue
+                        val dist = (offset + centroidOf(ci, final) * scale - pos).getDistance()
+                        if (dist <= bubbleRadius(ci) + 4.dp.toPx() && dist < bubbleDist) {
                             bubble = ci
                             bubbleDist = dist
                         }
@@ -587,7 +607,7 @@ private fun MapCanvas(
                     var best = -1
                     var bestDist = limit
                     for (i in g.nodes.indices) {
-                        if (collapsed[communityOf[i]]) continue
+                        if (isBubble(communityOf[i])) continue
                         val p = Offset(offset.x + l.x(i) * scale, offset.y + l.y(i) * scale)
                         val dist = (p - pos).getDistance()
                         if (dist <= bestDist) {
@@ -613,38 +633,66 @@ private fun MapCanvas(
         fun appear(i: Int) = if (moving && g.nodes[i].bssid !in from) t else 1f
         fun at(i: Int) = world(i).let { Offset(offset.x + it.x * scale, offset.y + it.y * scale) }
 
-        // Collapse communities that are small on screen (the selected node's never).
+        // Collapse communities that are small on screen (the selected node's never). [p] is
+        // each community's expansion this frame: 0 = bubble, 1 = nodes.
+        val p = FloatArray(communities.size) { 1f }
         val bubbleAt = arrayOfNulls<Offset>(communities.size)
-        val bubbleR = FloatArray(communities.size)
         val collapsePx = COLLAPSE_DP.dp.toPx()
         val expandPx = EXPAND_DP.dp.toPx()
         val selectedCommunity = selected?.takeIf { it < n }?.let { communityOf[it] } ?: -1
         for (ci in communities.indices) {
-            if (communities[ci].size < 2 || ci == selectedCommunity) {
-                collapsed[ci] = false
-                continue
+            if (communities[ci].size < 2) continue
+            val diameter = 2 * circleOf(ci, ::world).second * scale
+            val was = collapsed[ci]
+            collapsed[ci] = ci != selectedCommunity && if (was) diameter < expandPx else diameter < collapsePx
+            val target = if (collapsed[ci]) 0f else 1f
+            val anim = expansion[ci]
+            if (!decided[ci]) {
+                decided[ci] = true
+                p[ci] = target
+                scope.launch { anim.snapTo(target) }
+            } else {
+                if (collapsed[ci] != was) {
+                    scope.launch {
+                        if (ValueAnimator.areAnimatorsEnabled()) {
+                            anim.animateTo(target, tween(EXPAND_MS, easing = FastOutSlowInEasing))
+                        } else {
+                            anim.snapTo(target)
+                        }
+                    }
+                }
+                p[ci] = anim.value
             }
-            val (wc, wr) = circleOf(ci, ::world)
-            val diameter = 2 * wr * scale
-            collapsed[ci] = if (collapsed[ci]) diameter < expandPx else diameter < collapsePx
-            if (collapsed[ci]) {
-                bubbleAt[ci] = offset + wc * scale
-                bubbleR[ci] = bubbleRadius(wr)
-            }
+            if (p[ci] < 1f) bubbleAt[ci] = offset + centroidOf(ci, ::world) * scale
+        }
+        // Where node i is drawn: on its way out of (or into) its community's bubble.
+        fun pos(i: Int): Offset {
+            val ci = communityOf[i]
+            val c = bubbleAt[ci] ?: return at(i)
+            return lerp(c, at(i), p[ci])
         }
 
         val stroke = 1.dp.toPx()
         // Edges touching a bubble are drawn once per pair of ends, from its centre, at the
         // strongest member edge's alpha. Ends: node index, or n + community for a bubble.
+        // Mid-transition, every edge is drawn between the nodes' animated positions.
         val bundled = HashMap<Long, Float>()
         val ends = (n + communities.size).toLong()
         for (e in g.edges) {
-            val alpha = (0.15f + 0.6f * e.weight.toFloat()).coerceAtMost(1f) * min(appear(e.a), appear(e.b))
-            val ua = if (collapsed[communityOf[e.a]]) n + communityOf[e.a] else e.a
-            val ub = if (collapsed[communityOf[e.b]]) n + communityOf[e.b] else e.b
-            if (ua == ub) continue
-            if (ua == e.a && ub == e.b) {
-                drawLine(edgeColor.copy(alpha = alpha), at(e.a), at(e.b), strokeWidth = stroke)
+            var alpha = (0.15f + 0.6f * e.weight.toFloat()).coerceAtMost(1f) * min(appear(e.a), appear(e.b))
+            val ca = communityOf[e.a]
+            val cb = communityOf[e.b]
+            if (ca == cb) {
+                // Internal edges fade with the expansion and vanish into the bubble.
+                alpha *= p[ca]
+                if (alpha > 0f) drawLine(edgeColor.copy(alpha = alpha), pos(e.a), pos(e.b), strokeWidth = stroke)
+                continue
+            }
+            val stable = (p[ca] == 0f || p[ca] == 1f) && (p[cb] == 0f || p[cb] == 1f)
+            val ua = if (p[ca] == 0f) n + ca else e.a
+            val ub = if (p[cb] == 0f) n + cb else e.b
+            if (!stable || (ua == e.a && ub == e.b)) {
+                drawLine(edgeColor.copy(alpha = alpha), pos(e.a), pos(e.b), strokeWidth = stroke)
             } else {
                 bundled.merge(min(ua, ub) * ends + max(ua, ub), alpha, ::max)
             }
@@ -654,17 +702,58 @@ private fun MapCanvas(
             drawLine(edgeColor.copy(alpha = alpha), end((key / ends).toInt()), end((key % ends).toInt()), strokeWidth = stroke)
         }
 
-        // Nodes; [outer] keeps each drawn node's outermost ring radius for the labels (-1 = not drawn).
+        // Bubbles, under the nodes leaving them: member count inside, up to four location
+        // dots on the bottom edge; they fade out as the community expands.
+        val occlusion = LabelOcclusion(cell = 48.dp.toPx())
+        for (ci in communities.indices) {
+            val c = bubbleAt[ci] ?: continue
+            val radius = bubbleRadius(ci)
+            var r = radius
+            if (c.x < -r || c.y < -r || c.x > size.width + r || c.y > size.height + r) continue
+            val members = communities[ci]
+            val alpha = members.maxOf { appear(it) } * (1f - p[ci])
+            drawCircle(bubbleFill, r, c, alpha = alpha)
+            drawCircle(bubbleStroke, r, c, alpha = alpha, style = Stroke(1.5.dp.toPx()))
+            counts[ci]?.let { text ->
+                drawText(text, topLeft = Offset(c.x - text.size.width / 2f, c.y - text.size.height / 2f), alpha = alpha)
+            }
+            val locs = bubbleLocations[ci]
+            if (locs.isNotEmpty()) {
+                val dot = dotRadius.toPx()
+                // Neighbouring dots overlap a little, centred on the bottom of the circle.
+                val step = (1.8f * dot) / r
+                locs.forEachIndexed { k, id ->
+                    val (fill, _, glyph) = styles[id] ?: return@forEachIndexed
+                    val angle = (PI / 2).toFloat() + (k - (locs.size - 1) / 2f) * step
+                    val at = c + Offset(cos(angle), sin(angle)) * r
+                    drawCircle(fill, dot, at, alpha = alpha)
+                    drawCircle(bubbleFill, dot, at, alpha = alpha, style = Stroke(1.dp.toPx()))
+                    glyph?.let { gl ->
+                        drawText(gl, topLeft = Offset(at.x - gl.size.width / 2f, at.y - gl.size.height / 2f), alpha = alpha)
+                    }
+                }
+                r += dot
+            }
+            if (members.any { g.nodes[it].bssid in lastScan }) {
+                r = max(r, radius + 4.dp.toPx())
+                drawCircle(lastScanColor, radius + 4.dp.toPx(), c, alpha = alpha, style = Stroke(2.dp.toPx()))
+            }
+            occlusion.addCircle(c.x, c.y, r)
+        }
+
+        // Nodes; [outer] keeps each fully expanded node's outermost ring radius for the
+        // labels (-1 = no label). Nodes of an expanding community grow and fade in.
         val outer = FloatArray(n) { -1f }
         val longLabels = scale / fitScale >= LABEL_ZOOM
         val scansLog = ln(max(maxScans, 2).toFloat())
         for (i in order) {
-            if (collapsed[communityOf[i]]) continue
+            val pc = p[communityOf[i]]
+            if (pc <= 0f) continue
             val node = g.nodes[i]
-            val c = at(i)
+            val c = pos(i)
             val loc = locationOf[node.bssid]
             val style = loc?.let { styles[it.id] }
-            val grow = appear(i)
+            val grow = appear(i) * pc
             if (grow <= 0f) continue
             var radius = (4f + 6f * ln(node.scans.toFloat()) / scansLog).coerceIn(4f, 10f).dp.toPx()
             if (style?.second != null) radius = max(radius, iconRadius.toPx())
@@ -684,44 +773,7 @@ private fun MapCanvas(
                 r += 3.dp.toPx()
                 drawCircle(ringColor, r, c, style = Stroke(2.dp.toPx()))
             }
-            outer[i] = r
-        }
-
-        // Bubbles: member count inside, up to four location dots on the bottom edge.
-        val occlusion = LabelOcclusion(cell = 48.dp.toPx())
-        for (ci in communities.indices) {
-            val c = bubbleAt[ci] ?: continue
-            var r = bubbleR[ci]
-            if (c.x < -r || c.y < -r || c.x > size.width + r || c.y > size.height + r) continue
-            val members = communities[ci]
-            val alpha = members.maxOf { appear(it) }
-            drawCircle(bubbleFill, r, c, alpha = alpha)
-            drawCircle(bubbleStroke, r, c, alpha = alpha, style = Stroke(1.5.dp.toPx()))
-            counts[ci]?.let { text ->
-                drawText(text, topLeft = Offset(c.x - text.size.width / 2f, c.y - text.size.height / 2f), alpha = alpha)
-            }
-            val locs = bubbleLocations[ci]
-            if (locs.isNotEmpty()) {
-                val dot = dotRadius.toPx()
-                // Neighbouring dots overlap a little, centred on the bottom of the circle.
-                val step = (1.8f * dot) / r
-                locs.forEachIndexed { k, id ->
-                    val (fill, _, glyph) = styles[id] ?: return@forEachIndexed
-                    val angle = (PI / 2).toFloat() + (k - (locs.size - 1) / 2f) * step
-                    val p = c + Offset(cos(angle), sin(angle)) * r
-                    drawCircle(fill, dot, p, alpha = alpha)
-                    drawCircle(bubbleFill, dot, p, alpha = alpha, style = Stroke(1.dp.toPx()))
-                    glyph?.let { gl ->
-                        drawText(gl, topLeft = Offset(p.x - gl.size.width / 2f, p.y - gl.size.height / 2f), alpha = alpha)
-                    }
-                }
-                r += dot
-            }
-            if (members.any { g.nodes[it].bssid in lastScan }) {
-                r = max(r, bubbleR[ci] + 4.dp.toPx())
-                drawCircle(lastScanColor, bubbleR[ci] + 4.dp.toPx(), c, alpha = alpha, style = Stroke(2.dp.toPx()))
-            }
-            occlusion.addCircle(c.x, c.y, r)
+            if (pc == 1f) outer[i] = r
         }
 
         // Every node carries its BSSID; colour and icon carry the location. A label is drawn
