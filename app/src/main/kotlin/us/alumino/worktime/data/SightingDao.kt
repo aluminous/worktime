@@ -66,9 +66,24 @@ interface SightingDao {
         """
     )
     fun lastScan(): Flow<List<LastScanSighting>>
+
+    /**
+     * The sightings of every event of the slot starting at [slotStartMs], one row per
+     * BSSID with its best rssi and latest scan time; empty if none are stored.
+     */
+    @Query(
+        """
+        SELECT s.bssid AS bssid, MAX(s.rssi) AS rssi, MAX(e.scannedAtMs) AS scannedAtMs
+        FROM bssid_sighting s
+        JOIN scan_event e ON e.id = s.eventId
+        WHERE e.slotStartMs = :slotStartMs
+        GROUP BY s.bssid
+        """
+    )
+    fun slotScan(slotStartMs: Long): Flow<List<LastScanSighting>>
 }
 
-/** One network of the last scan with sightings ([SightingDao.lastScan]). */
+/** One network of the last scan with sightings ([SightingDao.lastScan]) or of a slot ([SightingDao.slotScan]). */
 data class LastScanSighting(
     val bssid: String,
     val rssi: Int,

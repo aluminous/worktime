@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -16,6 +17,7 @@ import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
@@ -117,7 +119,7 @@ private fun slotGroups(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun DayScreen(localDate: String, onBack: () -> Unit) {
+fun DayScreen(localDate: String, onOpenMap: (Long) -> Unit, onBack: () -> Unit) {
     val dao = App.instance.db.scanEventDao()
     val events by remember(localDate) { dao.eventsForDate(localDate) }.collectAsState(initial = null)
     val locations by remember { App.instance.locations.locations() }.collectAsState(initial = emptyList())
@@ -178,7 +180,7 @@ fun DayScreen(localDate: String, onBack: () -> Unit) {
                     style = MaterialTheme.typography.titleMedium,
                 )
             }
-            items(groups, key = { it.slotStartMs }) { g -> SlotSection(g, names) }
+            items(groups, key = { it.slotStartMs }) { g -> SlotSection(g, names, onOpenMap) }
         }
     }
 }
@@ -239,7 +241,7 @@ private fun Stat(label: String, value: String, modifier: Modifier = Modifier) {
 }
 
 @Composable
-private fun SlotSection(g: SlotGroup, names: Names) {
+private fun SlotSection(g: SlotGroup, names: Names, onOpenMap: (Long) -> Unit) {
     val dim = MaterialTheme.colorScheme.onSurfaceVariant
     val rows = g.events
     val skipped = rows.size == 1 && rows[0].event.source.startsWith(SKIPPED_PREFIX)
@@ -278,6 +280,11 @@ private fun SlotSection(g: SlotGroup, names: Names) {
                     style = MaterialTheme.typography.bodyMedium,
                     color = MaterialTheme.colorScheme.error,
                 )
+            }
+            if (rows.isNotEmpty() && !skipped) {
+                IconButton(onClick = { onOpenMap(g.slotStartMs) }, modifier = Modifier.size(32.dp)) {
+                    AppIcon(R.drawable.ic_map, contentDescription = "Show on map", tint = dim, size = 18.dp)
+                }
             }
         }
         rows.forEach { e -> ScanLine(e, names) }

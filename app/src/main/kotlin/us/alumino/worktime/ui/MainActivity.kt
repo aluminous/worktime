@@ -29,7 +29,8 @@ import us.alumino.worktime.schedule.AlarmScheduler
 @Serializable object LocationsRoute
 @Serializable data class LocationRoute(val locationId: Long)
 @Serializable object LogRoute
-@Serializable object MapRoute
+/** [slotStartMs] highlights that slot's scan results; 0 highlights the most recent scan. */
+@Serializable data class MapRoute(val slotStartMs: Long = 0L)
 /** [localDate] is "yyyy-MM-dd". */
 @Serializable data class DayRoute(val localDate: String)
 
@@ -72,7 +73,7 @@ class MainActivity : ComponentActivity() {
                             refreshKey = resumeTick,
                             onOpenSettings = { nav.navigateFrom(entry, SettingsRoute) },
                             onOpenLocations = { nav.navigateFrom(entry, LocationsRoute) },
-                            onOpenMap = { nav.navigateFrom(entry, MapRoute) },
+                            onOpenMap = { nav.navigateFrom(entry, MapRoute()) },
                             onOpenDay = { nav.navigateFrom(entry, DayRoute(it)) },
                         )
                     }
@@ -102,11 +103,15 @@ class MainActivity : ComponentActivity() {
                         LogScreen(onBack = { nav.popFrom(entry) })
                     }
                     composable<MapRoute> { entry ->
-                        MapScreen(onBack = { nav.popFrom(entry) })
+                        MapScreen(
+                            slotStartMs = entry.toRoute<MapRoute>().slotStartMs,
+                            onBack = { nav.popFrom(entry) },
+                        )
                     }
                     composable<DayRoute> { entry ->
                         DayScreen(
                             localDate = entry.toRoute<DayRoute>().localDate,
+                            onOpenMap = { nav.navigateFrom(entry, MapRoute(it)) },
                             onBack = { nav.popFrom(entry) },
                         )
                     }

@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import us.alumino.worktime.App
@@ -122,11 +123,19 @@ private fun lerp(a: Offset, b: Offset, t: Float) = a + (b - a) * t
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun MapScreen(onBack: () -> Unit) {
+fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
     val ctx = LocalContext.current
     val store = remember { LayoutStore(ctx) }
     val locations by remember { App.instance.locations.locations() }.collectAsState(initial = emptyList())
-    val lastScan by remember { App.instance.db.sightingDao().lastScan() }.collectAsState(initial = emptyList())
+    val latest by remember { App.instance.db.sightingDao().lastScan() }.collectAsState(initial = emptyList())
+    // null while loading, so the "nothing stored" note doesn't flash.
+    val slotScan by remember(slotStartMs) {
+        if (slotStartMs != 0L) App.instance.db.sightingDao().slotScan(slotStartMs) else flowOf(emptyList())
+    }.collectAsState(initial = null)
+    // A slot with no stored sightings falls back to the default (most recent scan).
+    val forSlot = slotStartMs != 0L && !slotScan.isNullOrEmpty()
+    val slotEmpty = slotStartMs != 0L && slotScan?.isEmpty() == true
+    val lastScan = if (forSlot) slotScan.orEmpty() else latest
     val lastRssi = remember(lastScan) { lastScan.associate { it.bssid to it.rssi } }
 
     // Bumped by "Recompute"; each value runs the pipeline once.
@@ -209,7 +218,15 @@ fun MapScreen(onBack: () -> Unit) {
                 )
                 else -> {
                     Summary(d, loading)
-                    Legend(locations, other, lastScan)
+                    if (slotEmpty) {
+                        Text(
+                            "No scan results stored for this slot",
+                            Modifier.padding(horizontal = 16.dp),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Legend(locations, other, lastScan, slotStartMs.takeIf { forSlot })
                     MapCanvas(
                         d,
                         locationOf = locationOf,
@@ -228,7 +245,7 @@ fun MapScreen(onBack: () -> Unit) {
     val node = selected
     if (d != null && node != null && node < d.graph.nodes.size) {
         ModalBottomSheet(onDismissRequest = { selected = null }) {
-            NodeSheet(d.graph, node, locations, lastRssi[d.graph.nodes[node].bssid])
+            NodeSheet(d.graph, node, locations, lastRssi[d.graph.nodes[node].bssid], forSlot)
         }
     }
 }
@@ -255,9 +272,17 @@ private fun Summary(d: MapData, loading: Boolean) {
     }
 }
 
-/** One chip per location, a grey dot for undesignated BSSIDs, then the last-scan ring. */
+/**
+ * One chip per location, a grey dot for undesignated BSSIDs, then the highlight ring:
+ * the last scan's, or the slot's when [slotStartMs] is set.
+ */
 @Composable
-private fun Legend(locations: List<LocationWithBssids>, other: Color, lastScan: List<LastScanSighting>) {
+private fun Legend(
+    locations: List<LocationWithBssids>,
+    other: Color,
+    lastScan: List<LastScanSighting>,
+    slotStartMs: Long?,
+) {
     Row(
         Modifier
             .fillMaxWidth()
@@ -283,7 +308,8 @@ private fun Legend(locations: List<LocationWithBssids>, other: Color, lastScan: 
             ) {
                 Box(Modifier.size(12.dp).border(2.dp, MaterialTheme.colorScheme.primary, CircleShape))
                 Text(
-                    "seen in last scan · ${Format.hm(it.scannedAtMs)}",
+                    slotStartMs?.let { ms -> "seen at ${Format.next(ms)}" }
+                        ?: "seen in last scan · ${Format.hm(it.scannedAtMs)}",
                     style = MaterialTheme.typography.labelMedium,
                 )
             }
@@ -499,7 +525,7 @@ private fun MapCanvas(
 }
 
 @Composable
-private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>, lastRssi: Int?) {
+private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>, lastRssi: Int?, forSlot: Boolean) {
     val node = g.nodes[i]
     val repo = App.instance.locations
     val scope = rememberCoroutineScope()
@@ -527,7 +553,7 @@ private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>, l
                 }
                 lastRssi?.let {
                     Text(
-                        "In the last scan · ${Format.dbm(it)}",
+                        (if (forSlot) "In that scan" else "In the last scan") + " · ${Format.dbm(it)}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary,
                     )
