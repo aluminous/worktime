@@ -29,7 +29,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.AssistChip
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.IconButton
@@ -67,6 +70,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.rememberTextMeasurer
@@ -153,8 +157,10 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
     val lastScan = if (forSlot) slotScan.orEmpty() else latest
     val lastRssi = remember(lastScan) { lastScan.associate { it.bssid to it.rssi } }
 
-    // Bumped by "Recompute"; each value runs the pipeline once.
+    // Bumped by "Recompute" and the grouping toggle; each value runs the pipeline once.
     var generation by remember { mutableIntStateOf(0) }
+    var grouping by remember { mutableStateOf(App.instance.prefs.mapGroupAps) }
+    var menuOpen by remember { mutableStateOf(false) }
     var data by remember { mutableStateOf<MapData?>(null) }
     var loading by remember { mutableStateOf(true) }
     var failed by remember { mutableStateOf(false) }
@@ -167,7 +173,7 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
             val old = data
             // O(k²) pairs per scan and O(n²) per layout iteration: keep it off the main thread.
             data = withContext(Dispatchers.Default) {
-                val graph = Cooccurrence.build(rows)
+                val graph = Cooccurrence.build(rows, grouping)
                 val stored = store.load()
                 // Turn each group to match the picture on screen (or the stored one), so a
                 // recompute from MDS does not come out rotated or mirrored.
@@ -188,12 +194,23 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
         loading = false
     }
 
-    // First (by sortOrder) location that designates each BSSID; its colour fills the node.
-    val locationOf = remember(locations) {
+    // Member BSSID -> its node's BSSID (the group key for a grouped AP).
+    val nodeOf = remember(data) {
+        data?.graph?.nodes?.flatMap { n -> n.members.map { it to n.bssid } }?.toMap().orEmpty()
+    }
+    // First (by sortOrder) location that designates each BSSID (or any member of a group,
+    // under its key); its colour fills the node.
+    val locationOf = remember(locations, nodeOf) {
         buildMap<String, Location> {
-            locations.forEach { l -> l.bssids.forEach { putIfAbsent(it.bssid, l.location) } }
+            locations.forEach { l ->
+                l.bssids.forEach {
+                    putIfAbsent(it.bssid, l.location)
+                    nodeOf[it.bssid]?.let { key -> putIfAbsent(key, l.location) }
+                }
+            }
         }
     }
+    val lastScanNodes = remember(lastRssi, nodeOf) { lastRssi.keys.map { nodeOf[it] ?: it }.toSet() }
     val other = MaterialTheme.colorScheme.outline
 
     Scaffold(
@@ -210,6 +227,26 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
                             generation++
                         },
                     ) { Text("Recompute") }
+                    Box {
+                        IconButton(onClick = { menuOpen = true }) {
+                            AppIcon(R.drawable.ic_more_vert, contentDescription = "More options")
+                        }
+                        DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Group radios of one AP") },
+                                trailingIcon = { Checkbox(checked = grouping, onCheckedChange = null) },
+                                enabled = !loading,
+                                onClick = {
+                                    menuOpen = false
+                                    grouping = !grouping
+                                    App.instance.prefs.mapGroupAps = grouping
+                                    // Same as Recompute, but the stored layout stays as the warm start.
+                                    selected = null
+                                    generation++
+                                },
+                            )
+                        }
+                    }
                 },
             )
         },
@@ -245,7 +282,7 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
                     MapCanvas(
                         d,
                         locationOf = locationOf,
-                        lastScan = lastRssi.keys,
+                        lastScan = lastScanNodes,
                         other = other,
                         selected = selected,
                         onSelect = { selected = it },
@@ -260,7 +297,8 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
     val node = selected
     if (d != null && node != null && node < d.graph.nodes.size) {
         ModalBottomSheet(onDismissRequest = { selected = null }) {
-            NodeSheet(d.graph, node, locations, lastRssi[d.graph.nodes[node].bssid], forSlot)
+            val best = d.graph.nodes[node].members.mapNotNull { lastRssi[it] }.maxOrNull()
+            NodeSheet(d.graph, node, locations, best, forSlot)
         }
     }
 }
@@ -269,9 +307,12 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
 private fun Summary(d: MapData, loading: Boolean) {
     val g = d.graph
     val groups = g.components.count { it.size > 1 }
+    val bssids = g.nodes.sumOf { it.members.size }
+    // "19 BSSIDs · 7 APs" once grouping merged anything.
+    val aps = if (bssids > g.nodes.size) " · ${g.nodes.size} APs" else ""
     Column(Modifier.padding(horizontal = 16.dp, vertical = 4.dp)) {
         Text(
-            "${g.scanCount} scans · ${Format.bssids(g.nodes.size)} · " +
+            "${g.scanCount} scans · ${Format.bssids(bssids)}$aps · " +
                 if (groups == 1) "1 group" else "$groups groups",
             style = MaterialTheme.typography.bodyMedium,
         )
@@ -716,21 +757,37 @@ private fun MapCanvas(
     }
 }
 
+/** The SSIDs of a node's members ("Guest / Office"), or "Hidden network". */
+private fun Node.title(): String = ssids.joinToString(" / ").ifEmpty { "Hidden network" }
+
 @Composable
 private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>, lastRssi: Int?, forSlot: Boolean) {
     val node = g.nodes[i]
     val repo = App.instance.locations
     val scope = rememberCoroutineScope()
     var creating by remember { mutableStateOf(false) }
-    val (designated, others) = locations.partition { l -> l.bssids.any { it.bssid == node.bssid } }
+    // A grouped AP counts as designated if any member is; adding or removing acts on all members.
+    val (designated, others) = locations.partition { l -> l.bssids.any { it.bssid in node.members } }
     val neighbours = remember(g, i) {
         g.edges.filter { it.a == i || it.b == i }.sortedBy { it.distance }
     }
     LazyColumn(Modifier.fillMaxWidth()) {
         item(key = "head") {
             Column(Modifier.padding(horizontal = 16.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                Text(node.ssid.ifEmpty { "Hidden network" }, style = MaterialTheme.typography.titleLarge)
-                Text(node.bssid, style = MaterialTheme.typography.bodyMedium)
+                Text(node.title(), style = MaterialTheme.typography.titleLarge)
+                if (node.grouped) {
+                    Text(Format.bssids(node.members.size), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        node.members.indices.joinToString("\n") { m ->
+                            val f = node.memberFrequencies[m]
+                            node.members[m] + if (f != 0) "  " + Format.band(f) else ""
+                        },
+                        style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    Text(node.bssid, style = MaterialTheme.typography.bodyMedium)
+                }
                 Text(
                     "Seen in ${node.scans} scans · best ${Format.dbmProximity(node.bestRssi)}",
                     style = MaterialTheme.typography.bodyMedium,
@@ -771,7 +828,9 @@ private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>, l
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 LocationChip(l.location)
                                 IconButton(
-                                    onClick = { scope.launch { repo.removeBssid(l.location.id, node.bssid) } },
+                                    onClick = {
+                                        scope.launch { node.members.forEach { repo.removeBssid(l.location.id, it) } }
+                                    },
                                     modifier = Modifier.size(32.dp),
                                 ) {
                                     AppIcon(
@@ -787,7 +846,7 @@ private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>, l
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     others.forEach { l ->
                         AssistChip(
-                            onClick = { scope.launch { repo.addBssid(l.location.id, node.bssid) } },
+                            onClick = { scope.launch { node.members.forEach { repo.addBssid(l.location.id, it) } } },
                             label = { Text("+ ${l.location.name}") },
                             leadingIcon = { LocationDot(l.location, size = 18.dp) },
                         )
@@ -806,9 +865,10 @@ private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>, l
         items(neighbours, key = { "${it.a}-${it.b}" }) { e ->
             val other = g.nodes[if (e.a == i) e.b else e.a]
             ListItem(
-                headlineContent = { Text(other.ssid.ifEmpty { "Hidden network" }) },
+                headlineContent = { Text(other.title()) },
                 supportingContent = {
-                    Text("${other.bssid} · %.0f m · ${e.count} together".format(e.distance))
+                    val name = if (other.grouped) other.shortLabel else other.bssid
+                    Text("$name · %.0f m · ${e.count} together".format(e.distance))
                 },
             )
         }
@@ -819,7 +879,10 @@ private fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>, l
             onDismiss = { creating = false },
             onConfirm = { name ->
                 creating = false
-                scope.launch { repo.addBssid(repo.add(name), node.bssid) }
+                scope.launch {
+                    val id = repo.add(name)
+                    node.members.forEach { repo.addBssid(id, it) }
+                }
             },
         )
     }
