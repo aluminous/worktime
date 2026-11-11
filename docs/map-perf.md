@@ -43,7 +43,8 @@ the packed layout of the same world without its last two days; `pack` uses aspec
 ```sh
 ~/Library/Android/sdk/emulator/emulator -avd Pixel_9_Pro_Fold -no-window -no-snapshot-save &   # see "GPU" below
 export ANDROID_SERIAL=emulator-5554
-./gradlew installDebug
+./gradlew installFast                                                    # or installDebug
+adb shell cmd package compile -m speed -f us.alumino.worktime.debug     # fast build: AOT-compile first
 scripts/map-bench.sh real
 ```
 
@@ -70,7 +71,7 @@ takes a few seconds of CPU and adds a few emulator APs); grouping was on in the 
 prefs, so device solves are on the grouped graph (5 034 nodes) and JVM solves on the
 ungrouped one (5 131).
 
-## Baseline (WP1, debug build)
+## Baseline (WP1 code; debug build, and fast build from WP2)
 
 Machine: Mac with Apple M5 (10 cores, 32 GB), Darwin 27; JDK 21.0.13. Baseline code is 478b01a plus the
 WP1 instrumentation (timing log lines, tour hook).
@@ -90,41 +91,49 @@ heap growth limit 192 MB).
 | communities | 38 | 158 | 158 | 585 |
 | *(setup)* `Aggregates.fromRows` | 596 | 1 193 | 1 666 | 4 602 |
 
-### Emulator, `real`, debug build
+### Emulator, `real`, debug and fast builds
 
 Two GPU modes: the plan's headless command gives software rendering (`gles swangle`,
 `vulkan lavapipe`); `-gpu host` (also headless) uses the Mac's GPU. Software rendering also
 slows the CPU-only stages (they compete with the renderer for host cores), so **`-gpu host`
 is the better baseline**; both are given. Software-GPU numbers: two runs, both shown where they differ.
 
-| | software GPU (plan command) | `-gpu host` |
-|---|---|---|
-| cold open: refresh total | 10 774 / 10 440 ms | 6 001 ms |
-| — query | 762 / 941 | 447 |
-| — graph | 855 / 800 | 473 |
-| — load | 0 | 0 |
-| — solve (cold) | 9 147 / 8 690 | 5 074 |
-| — align / pack / save | 0 / 2 / 5 | 0 / 1 / 4 |
-| cold open: main thread communities + labels | 258 + 522 ms / 260 + 501 ms | 255 + 495 ms |
-| warm reopen: refresh total | 3 323 / 3 185 ms | 1 793 ms |
-| — query / graph / load / solve / align | 735 / 522 / 30 / 2 006 / 20 | 343 / 294 / 21 / 1 118 / 10 |
-| warm reopen: main thread communities + labels | 165 + 325 ms / 176 + 335 ms | 136 + 315 ms |
-| tour: draw lambda p50 / p90 / p99 / max | 283 / 357 / 483 / 886 ms | 237 / 303 / 460 / 847 ms |
-| tour: wall time for 630 frames | 158 s | 131 s |
-| gfxinfo frames, janky | 631, 100 % | 631, 100 % |
-| gfxinfo p50 / p90 / p95 / p99 | 650 / 800 / 800 / 1 000 ms | 450 / 600 / 600 / 900 ms |
+| | software GPU (plan command) | `-gpu host` | baseline code, **fast build**, `-gpu host` |
+|---|---|---|---|
+| cold open: refresh total | 10 774 / 10 440 ms | 6 001 ms | 1 687 ms |
+| — query | 762 / 941 | 447 | 306 |
+| — graph | 855 / 800 | 473 | 114 |
+| — load | 0 | 0 | 0 |
+| — solve (cold) | 9 147 / 8 690 | 5 074 | 1 264 |
+| — align / pack / save | 0 / 2 / 5 | 0 / 1 / 4 | 0 / 0 / 2 |
+| cold open: main thread communities + labels | 258 + 522 ms / 260 + 501 ms | 255 + 495 ms | 120 + 82 ms |
+| warm reopen: refresh total | 3 323 / 3 185 ms | 1 793 ms | 974 ms |
+| — query / graph / load / solve / align | 735 / 522 / 30 / 2 006 / 20 | 343 / 294 / 21 / 1 118 / 10 | 312 / 95 / 6 / 557 / 0 |
+| warm reopen: main thread communities + labels | 165 + 325 ms / 176 + 335 ms | 136 + 315 ms | 119 + 81 ms |
+| tour: draw lambda p50 / p90 / p99 / max | 283 / 357 / 483 / 886 ms | 237 / 303 / 460 / 847 ms | 47 / 60 / 254 / 598 ms |
+| tour: wall time for 630 frames | 158 s | 131 s | 32 s |
+| gfxinfo frames, janky | 631, 100 % | 631, 100 % | 631, 76 % |
+| gfxinfo p50 / p90 / p95 / p99 | 650 / 800 / 800 / 1 000 ms | 450 / 600 / 600 / 900 ms | 117 / 150 / 200 / 600 ms |
+
+The build type alone (WP2: R8 full mode, not debuggable, AOT-compiled with `cmd package compile -m
+speed`; same code) makes the cold open 3.6× and the warm reopen 1.8× faster, the main-thread work
+3.7× and the tour's draw lambda 5× faster (p50) — but frames are still far over budget (76 % janky,
+gfxinfo p50 117 ms), so the rendering work of WP4 is still needed.
+The fast column is one run (WP2, same machine); a debug-build re-run in the same session gave
+cold 6 040 ms (solve 5 158), warm 1 799 ms, main thread 251 + 496 / 137 + 315 ms, tour p50 229 ms,
+gfxinfo p50 450 ms — within a few percent of the debug column, so the two are comparable.
 
 Tour draw lambda by phase, p50 (p90), ms:
 
-| phase | software GPU | `-gpu host` |
-|---|---:|---:|
-| fit | 53 (64) | 38 (41) |
-| zoom | 207 (361) | 166 (322) |
-| orbit | 284 (310) | 237 (243) |
-| deeper (3×) | 350 (467) | 296 (424) |
-| orbit-deep | 347 (365) | 300 (306) |
-| back | 332 (362) | 295 (303) |
-| sweep (2× fit) | 140 (160) | 98 (100) |
+| phase | software GPU | `-gpu host` | fast build, `-gpu host` |
+|---|---:|---:|---:|
+| fit | 53 (64) | 38 (41) | 9 (11) |
+| zoom | 207 (361) | 166 (322) | 50 (136) |
+| orbit | 284 (310) | 237 (243) | 46 (48) |
+| deeper (3×) | 350 (467) | 296 (424) | 54 (184) |
+| orbit-deep | 347 (365) | 300 (306) | 56 (58) |
+| back | 332 (362) | 295 (303) | 54 (60) |
+| sweep (2× fit) | 140 (160) | 98 (100) | 22 (24) |
 
 `year` on the emulator: seeding works (15 s), but opening the map dies with
 `OutOfMemoryError` (192 MB heap) before the refresh line, so there are no `year` device numbers.

@@ -1,7 +1,7 @@
 # WorkTime
 
-Personal, sideloaded Android app (package `us.alumino.worktime`, debug build
-`us.alumino.worktime.debug`) that logs time at work by detecting the office's
+Personal, sideloaded Android app (package `us.alumino.worktime`; the `debug` and `fast` builds
+share `us.alumino.worktime.debug`) that logs time at work by detecting the office's
 hidden Wi-Fi BSSIDs in short scan windows around each half hour. Design and
 work-package plan: `~/.claude/plans/in-a-new-directory-deep-pike.md`.
 
@@ -31,11 +31,26 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 ./gradlew assembleDebug                  # -> app/build/outputs/apk/debug/app-debug.apk
 ./gradlew testDebugUnitTest              # JVM unit tests (SlotSchedule, Matcher, map, LocationStyle)
 ./gradlew installDebug                   # or: adb install -r app/build/outputs/apk/debug/app-debug.apk
+./gradlew assembleFast                   # -> app/build/outputs/apk/fast/app-fast.apk
+./gradlew installFast                    # then AOT-compile it (otherwise ART starts on JIT + baseline profile):
+adb shell cmd package compile -m speed -f us.alumino.worktime.debug
 # Map pipeline benchmark on SyntheticWorld (skipped unless MAP_BENCH is set: real, year, or 1 for both);
 # prints and writes app/build/reports/map-bench/<preset>.md
 MAP_BENCH=1 ./gradlew testDebugUnitTest --tests '*MapBenchmark' --rerun
 scripts/map-bench.sh real                # emulator only: seed, cold open, tour + gfxinfo, warm reopen
 ```
+
+Build types. `debug` and `fast` share the application id `us.alumino.worktime.debug` and the debug
+signing key, so `adb install -r` swaps between them in either direction and keeps the app's data;
+both include the debug tools (`src/debug`: `DebugTriggerReceiver`, `SyntheticWorld`; `fast` adds
+that source set and manifest in `app/build.gradle.kts`). `fast` is not debuggable and is R8-optimised
+(full mode, `-dontobfuscate`, line numbers kept; rules in `app/proguard-rules.pro`, add one only for
+a failure seen on the device, with a comment).
+- `debug`: `run-as` (e.g. pulling the DB), Android Studio tooling, layout inspector, Compose previews.
+- `fast`: daily use on the phone and **every performance number** (debuggable ART is several times
+  slower: see `docs/map-perf.md`). Run `cmd package compile -m speed` after each install.
+- There are no `testFastUnitTest` / `testReleaseUnitTest` tasks: AGP 9 creates host unit tests only
+  for the test build type (`debug`); `src/testDebug` covers the shared debug tools.
 
 Map performance method and baseline numbers: `docs/map-perf.md` (start the AVD with `-gpu host` for
 frame numbers; the default headless renderer is software).
@@ -50,7 +65,7 @@ Full checklist: "Verification" section of the plan. Quick pointers:
   slots at :00 and :30) and the pattern are set in Settings (gear on the main screen).
 - Scan results seen by the OS: `adb shell cmd wifi list-scan-results`
   (hidden network shows an empty SSID).
-- Trigger a compressed slot run (debug build only):
+- Trigger a compressed slot run (`debug` and `fast` builds):
   `adb shell am broadcast -n us.alumino.worktime.debug/us.alumino.worktime.debug.DebugTriggerReceiver`
   Other extras on the same receiver: `--ez test true` (one test scan), `--ei bench 50` (aggregate
   upsert timing), `--es seed small|real|year` (**emulator only**, refuses elsewhere: replaces the map

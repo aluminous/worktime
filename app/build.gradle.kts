@@ -25,6 +25,28 @@ android {
         debug {
             applicationIdSuffix = ".debug"
         }
+        // Debug's app id and signing key (so `adb install -r` swaps debug <-> fast and keeps the
+        // data) and its debug tools, but not debuggable and R8-optimised: the build for daily use
+        // and for every performance number. Not obfuscated, line numbers kept (proguard-rules.pro).
+        create("fast") {
+            initWith(getByName("debug"))
+            isDebuggable = false
+            // simpleperf / Perfetto can still profile it on the phone.
+            isProfileable = true
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+
+    // `fast` ships the debug tools (DebugTriggerReceiver + its manifest entry, SyntheticWorld)
+    // straight from src/debug, without copying them. Their tests stay in src/testDebug: AGP 9 creates
+    // host unit tests only for the test build type (debug), so there is no testFastUnitTest.
+    sourceSets {
+        named("fast") {
+            kotlin.directories += "src/debug/kotlin"
+            manifest.srcFile("src/debug/AndroidManifest.xml")
+        }
     }
 
     compileOptions {
