@@ -1,6 +1,7 @@
 package us.alumino.worktime.ui
 
 import android.animation.ValueAnimator
+import android.os.SystemClock
 import android.util.Log
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -55,6 +56,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
@@ -99,6 +101,7 @@ import us.alumino.worktime.map.LayoutStore
 import us.alumino.worktime.map.MapLayout
 import us.alumino.worktime.map.Node
 import us.alumino.worktime.map.SolvedLayout
+import us.alumino.worktime.map.StageTimer
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.ln
@@ -194,25 +197,43 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
     LaunchedEffect(generation) {
         loading = true
         try {
+            val timer = StageTimer()
             val dao = App.instance.db.aggregateDao()
             val nodes = dao.nodes()
             val pairs = dao.pairs(Cooccurrence.MIN_COUNT)
             val sinceMs = nodes.minOfOrNull { it.firstSeenMs }
             val scanCount = dao.scanCount(sinceMs ?: 0)
+            timer.lap("query")
             val old = data
             // O(pairs) to build and O(n²) per layout iteration: keep it off the main thread.
-            data = withContext(Dispatchers.Default) {
+            val next = withContext(Dispatchers.Default) {
                 val graph = Cooccurrence.build(nodes, pairs, grouping, scanCount)
+                timer.lap("graph")
                 val stored = store.load()
                 // Turn each group to match the picture on screen (or the stored one), so a
                 // recompute from MDS does not come out rotated or mirrored.
                 val previous = old?.let { Layout.pack(it.solved, 1.0).positions(it.graph) }
                     ?: stored.mapValues { (_, p) -> p.x.toFloat() to p.y.toFloat() }
-                val solved = Layout.align(previous, Layout.solve(graph, stored))
+                timer.lap("load")
+                val solved = Layout.solve(graph, stored)
+                timer.lap("solve")
+                val aligned = Layout.align(previous, solved)
+                timer.lap("align")
                 // Stored positions only matter within a component, so any packing will do.
-                store.save(graph, Layout.pack(solved, 1.0))
-                MapData(graph, solved, sinceMs)
+                val packed = Layout.pack(aligned, 1.0)
+                timer.lap("pack")
+                store.save(graph, packed)
+                timer.lap("save")
+                MapData(graph, aligned, sinceMs) to stored.isEmpty()
             }
+            data = next.first
+            val g = next.first.graph
+            Log.i(
+                TAG,
+                "map: refresh $timer · ${g.nodes.size} nodes, ${g.edges.size} edges, " +
+                    "${g.components.size} components · ${if (next.second) "cold" else "warm"} start, " +
+                    "grouping ${if (grouping) "on" else "off"}",
+            )
             failed = false
         } catch (e: CancellationException) {
             throw e
@@ -547,7 +568,13 @@ private fun MapCanvas(
             ).thenByDescending { g.nodes[it].scans }.thenBy { it },
         )
     }
-    val communities = remember(g) { Communities.detect(g) }
+    // Timed (map-perf): Louvain runs on the main thread here.
+    val communities = remember(g) {
+        val start = SystemClock.elapsedRealtime()
+        Communities.detect(g).also {
+            Log.i(TAG, "map: communities ${SystemClock.elapsedRealtime() - start} ms on the main thread · ${it.size} communities")
+        }
+    }
     val communityOf = remember(communities) {
         IntArray(g.nodes.size).also { a -> communities.forEachIndexed { ci, c -> c.forEach { a[it] = ci } } }
     }
@@ -570,11 +597,14 @@ private fun MapCanvas(
     val countStyle = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    // Both labels of every node, measured once per graph rather than per frame.
+    // Both labels of every node, measured once per graph rather than per frame (on the main thread: timed).
     val labels = remember(g, measurer, labelStyle) {
+        val start = SystemClock.elapsedRealtime()
         g.nodes.map { n ->
             val short = measurer.measure(n.shortLabel, labelStyle)
             short to if (n.ssid.isEmpty()) short else measurer.measure(n.longLabel(), labelStyle)
+        }.also {
+            Log.i(TAG, "map: labels ${SystemClock.elapsedRealtime() - start} ms on the main thread · ${it.size} nodes")
         }
     }
     // Member count of every community that can collapse.
@@ -635,6 +665,47 @@ private fun MapCanvas(
     }
     // A community counts as a bubble for taps until it is half-way expanded.
     fun isBubble(ci: Int) = communities[ci].size > 1 && expansion[ci].value < 0.5f
+
+    // --- Benchmark tour (MapTour): idle unless requested. Moves scale / offset frame by
+    // frame as gestures would; the draw lambda reports its duration to [tour].
+    val tour = remember { MapTour.Recorder() }
+    LaunchedEffect(l, size, communities) {
+        MapTour.requested.collect {
+            if (size == IntSize.Zero || g.nodes.isEmpty()) return@collect
+            zoomJob?.cancel()
+            val final = { i: Int -> Offset(l.x(i), l.y(i)) }
+            var minX = Float.MAX_VALUE
+            var minY = Float.MAX_VALUE
+            var maxX = -Float.MAX_VALUE
+            var maxY = -Float.MAX_VALUE
+            for (i in g.nodes.indices) {
+                minX = min(minX, l.x(i)); maxX = max(maxX, l.x(i))
+                minY = min(minY, l.y(i)); maxY = max(maxY, l.y(i))
+            }
+            val fit = MapTour.View(Offset((minX + maxX) / 2f, (minY + maxY) / 2f), fitScale)
+            // The community with the most internal edges, framed as a tap on its bubble would.
+            val internal = IntArray(communities.size)
+            for (e in g.edges) if (communityOf[e.a] == communityOf[e.b]) internal[communityOf[e.a]]++
+            val (wc, wr) = circleOf(internal.indices.maxBy { internal[it] }, final)
+            val focus = MapTour.View(wc, (BUBBLE_FILL * size.width / max(2 * wr, 0.01f)).coerceIn(fitScale * 0.5f, fitScale * 50f))
+            val centre = Offset(size.width / 2f, size.height / 2f)
+            val start = SystemClock.elapsedRealtime()
+            tour.start()
+            try {
+                for (frame in 0 until MapTour.FRAMES) {
+                    withFrameNanos { }
+                    val v = MapTour.view(frame, fit, focus, fitScale * 50f, minX, maxX, size.width.toFloat())
+                    tour.frame = frame
+                    scale = v.scale
+                    offset = centre - v.centre * v.scale
+                }
+                withFrameNanos { } // the last view's draw
+            } finally {
+                tour.finish(SystemClock.elapsedRealtime() - start)
+            }
+        }
+    }
+    // --- end of benchmark tour
 
     Canvas(
         modifier
@@ -697,6 +768,7 @@ private fun MapCanvas(
             },
     ) {
         if (scale == 0f) return@Canvas
+        val tourStart = if (tour.frame >= 0) System.nanoTime() else 0L
         val t = progress.value
         val moving = t < 1f
         val n = g.nodes.size
@@ -881,6 +953,7 @@ private fun MapCanvas(
             )
             drawText(text, topLeft = topLeft, alpha = grow * faded[i])
         }
+        if (tourStart != 0L) tour.record(System.nanoTime() - tourStart)
     }
 }
 

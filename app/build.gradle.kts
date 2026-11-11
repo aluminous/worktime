@@ -35,6 +35,13 @@ android {
     buildFeatures {
         compose = true
     }
+
+    testOptions.unitTests.all {
+        // MapBenchmark (MAP_BENCH=1, see docs/map-perf.md) prints its report and needs the heap
+        // for the `year` world; the other tests print nothing.
+        it.testLogging.showStandardStreams = true
+        it.maxHeapSize = "4g"
+    }
 }
 
 kotlin {

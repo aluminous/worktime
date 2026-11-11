@@ -31,7 +31,14 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 ./gradlew assembleDebug                  # -> app/build/outputs/apk/debug/app-debug.apk
 ./gradlew testDebugUnitTest              # JVM unit tests (SlotSchedule, Matcher, map, LocationStyle)
 ./gradlew installDebug                   # or: adb install -r app/build/outputs/apk/debug/app-debug.apk
+# Map pipeline benchmark on SyntheticWorld (skipped unless MAP_BENCH is set: real, year, or 1 for both);
+# prints and writes app/build/reports/map-bench/<preset>.md
+MAP_BENCH=1 ./gradlew testDebugUnitTest --tests '*MapBenchmark' --rerun
+scripts/map-bench.sh real                # emulator only: seed, cold open, tour + gfxinfo, warm reopen
 ```
+
+Map performance method and baseline numbers: `docs/map-perf.md` (start the AVD with `-gpu host` for
+frame numbers; the default headless renderer is software).
 
 ## On-device checks (adb)
 
@@ -45,6 +52,12 @@ Full checklist: "Verification" section of the plan. Quick pointers:
   (hidden network shows an empty SSID).
 - Trigger a compressed slot run (debug build only):
   `adb shell am broadcast -n us.alumino.worktime.debug/us.alumino.worktime.debug.DebugTriggerReceiver`
+  Other extras on the same receiver: `--ez test true` (one test scan), `--ei bench 50` (aggregate
+  upsert timing), `--es seed small|real|year` (**emulator only**, refuses elsewhere: replaces the map
+  aggregates with a `debug/SyntheticWorld` preset, adds its last scan, points Home / Work at its
+  BSSIDs, clears the stored layout), `--ez tour true` (camera tour of the open map, `ui/MapTour`;
+  logs `map: tour …` draw times). Every map open logs `map: refresh … (query, graph, load, solve,
+  align, pack, save)` plus the main-thread `map: communities` / `map: labels` times.
 - Doze: `adb shell dumpsys deviceidle force-idle` … `adb shell dumpsys deviceidle unforce`.
 - Logs: `adb logcat -s WorkTime`.
 
