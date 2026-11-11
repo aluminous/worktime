@@ -5,8 +5,9 @@
 #
 # With a preset, first replaces the map data with that SyntheticWorld (DebugTriggerReceiver
 # --es seed; refuses anywhere but an emulator). Then: cold-starts the app, opens the map
-# (cold layout after a seed), runs the camera tour with gfxinfo reset before and read after,
-# goes back and reopens the map (warm), and prints a summary.
+# (first open in the process: spinner, cold layout after a seed), runs the camera tour with
+# gfxinfo reset before and read after, goes back and reopens the map (the cached snapshot,
+# no refresh), lands a test scan while the map is open (background refresh) and prints a summary.
 #
 # Env: ANDROID_SERIAL (default emulator-5554), PKG (default us.alumino.worktime.debug),
 # TOUR_TIMEOUT seconds (default 900). Needs only adb, logcat and uiautomator, so it works
@@ -58,13 +59,22 @@ tap_desc() {
   adb shell input tap $(((l + r) / 2)) $(((t + b) / 2))
 }
 
-# Opens the map from the main screen; prints the refresh line, then the main-thread lines.
+# Opens the map from the main screen and waits for its first drawn map; prints the store's
+# line ($1: 'refresh' for a first open, 'up to date' for a reopen), the main-thread labels
+# line and the first-draw line.
 open_map() {
   adb logcat -c
   tap_desc "BSSID map"
-  wait_log '^map: refresh ' 600
-  wait_log '^map: communities ' 60
+  wait_log "^map: ($1) " 600
   wait_log '^map: labels ' 60
+  wait_log '^map: first draw ' 60
+}
+
+# The app's Java heap now (dumpsys meminfo: "Java Heap" PSS in kB, and the ART heap's size / allocated).
+heap() {
+  local m
+  m="$(adb shell dumpsys meminfo "$PKG" | tr -d '\r')"
+  echo "java heap pss $(sed -nE 's/^ *Java Heap: *([0-9]+).*/\1/p' <<<"$m" | head -n 1) kB, dalvik heap size/alloc $(awk '/Dalvik Heap/ {print $(NF-2) "/" $(NF-1) " kB"; exit}' <<<"$m")"
 }
 
 # Value after "$1" in gfxinfo output $2 (first match).
@@ -87,8 +97,9 @@ fi
 echo "== cold start, open map"
 adb shell am force-stop "$PKG"
 adb shell am start -W -n "$ACTIVITY" >/dev/null
-opened="$(open_map)"
+opened="$(open_map refresh)"
 echo "$opened"
+heap_open="$(heap)"
 sleep 3 # let the first frames and bubble decisions settle
 
 echo "== tour"
@@ -105,20 +116,32 @@ echo "$tour"
 echo "== back, reopen map"
 adb shell input keyevent KEYCODE_BACK
 sleep 2
-reopened="$(open_map)"
+reopened="$(open_map 'up to date|refresh')"
 echo "$reopened"
+sleep 2
+
+echo "== test scan while the map is open (background refresh)"
+adb logcat -c
+adb shell am broadcast -n "$RECEIVER" --ez test true >/dev/null
+background="$(wait_log '^map: refresh .* · data changed' 180)"
+echo "$background"
+heap_after="$(heap)"
 
 refresh() { grep -E '^map: refresh ' <<<"$1" | sed -E 's/^map: refresh //'; }
 ms() { grep -E "^map: $2 " <<<"$1" | sed -nE "s/^map: $2 ([0-9]+) ms.*/\1/p"; }
+store() { grep -E '^map: (refresh|up to date)' <<<"$1" | sed -E 's/^map: //'; }
 janky="$(sed -nE 's/^ *Janky frames: *([0-9]+) \(([0-9.]+)%\).*/\1 (\2 %)/p' <<<"$gfxinfo" | head -n 1)"
 
 cat <<EOF
 
 == summary ($(adb shell getprop ro.product.model | tr -d '\r'), $PKG${PRESET:+, seeded $PRESET})
-cold open   : $(refresh "$opened")
-              main thread: communities $(ms "$opened" communities) ms, labels $(ms "$opened" labels) ms
-warm reopen : $(refresh "$reopened")
-              main thread: communities $(ms "$reopened" communities) ms, labels $(ms "$reopened" labels) ms
+first open  : $(refresh "$opened")
+              main thread labels $(ms "$opened" labels) ms; first draw $(ms "$opened" 'first draw') ms after opening
+              $heap_open
+reopen      : $(store "$reopened")
+              main thread labels $(ms "$reopened" labels) ms; first draw $(ms "$reopened" 'first draw') ms after opening
+background  : $(refresh "$background")
+              $heap_after
 tour        : $(grep -E '^map: tour frames=' <<<"$tour" | sed 's/^map: tour //')
 gfxinfo     : frames $(gfx 'Total frames rendered' "$gfxinfo"), janky $janky, p50 $(gfx '50th percentile' "$gfxinfo"), p90 $(gfx '90th percentile' "$gfxinfo"), p95 $(gfx '95th percentile' "$gfxinfo"), p99 $(gfx '99th percentile' "$gfxinfo")
 EOF

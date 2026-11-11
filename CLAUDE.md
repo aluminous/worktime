@@ -37,7 +37,7 @@ adb shell cmd package compile -m speed -f us.alumino.worktime.debug
 # Map pipeline benchmark on SyntheticWorld (skipped unless MAP_BENCH is set: real, year, or 1 for both);
 # prints and writes app/build/reports/map-bench/<preset>.md
 MAP_BENCH=1 ./gradlew testDebugUnitTest --tests '*MapBenchmark' --rerun
-scripts/map-bench.sh real                # emulator only: seed, cold open, tour + gfxinfo, warm reopen
+scripts/map-bench.sh real                # emulator only: seed, first open, tour + gfxinfo, reopen, background refresh
 ```
 
 Build types. `debug` and `fast` share the application id `us.alumino.worktime.debug` and the debug
@@ -71,15 +71,18 @@ Full checklist: "Verification" section of the plan. Quick pointers:
   upsert timing), `--es seed small|real|year` (**emulator only**, refuses elsewhere: replaces the map
   aggregates with a `debug/SyntheticWorld` preset, adds its last scan, points Home / Work at its
   BSSIDs, clears the stored layout), `--ez tour true` (camera tour of the open map, `ui/MapTour`;
-  logs `map: tour …` draw times). Every map open logs `map: refresh … (query, graph, load, solve,
-  align, pack, save)` plus the main-thread `map: communities` / `map: labels` times.
+  logs `map: tour …` draw times). Map log lines: every computed snapshot logs `map: refresh … (query,
+  load, graph, solve, align, pack, communities, save) · … · <reason>` (first open, data changed,
+  grouping changed, recompute, rebuild); an open with nothing new logs `map: up to date`; each open
+  logs `map: first draw … ms after opening` and the first frame's `map: labels` measuring time. A test
+  scan (`--ez test true`) with the map open triggers a background refresh.
 - Doze: `adb shell dumpsys deviceidle force-idle` … `adb shell dumpsys deviceidle unforce`.
 - Logs: `adb logcat -s WorkTime`.
 
 ## Code conventions
 
 - Plain Kotlin: no DI, no DataStore. Singletons hang off `App.instance`
-  (`db`, `prefs`); log tag is the top-level `TAG` constant.
+  (`db`, `prefs`, `mapStore`); log tag is the top-level `TAG` constant.
 - Navigation is androidx `navigation-compose` 2.9.x with type-safe
   `@Serializable` routes (in `MainActivity.kt`); 2.10+ needs compileSdk 37, so
   stay on 2.9 while the SDK is pinned at 36.1.
@@ -88,6 +91,10 @@ Full checklist: "Verification" section of the plan. Quick pointers:
 - Notification channel `App.CHANNEL_SCAN` ("slot_scan") is created in `App.onCreate`.
 - BSSIDs are stored and compared lowercase.
 - `bssid_sighting` keeps every network seen by service scans for `Sightings.WINDOW_DAYS`.
+- The map screen draws `App.instance.mapStore`'s `MapSnapshot` (`map/MapStore`, `map/MapPipeline`): kept
+  for the process (released on `onTrimMemory` ≥ `TRIM_MEMORY_BACKGROUND`), refreshed in `appScope` when
+  `AggregateDao.versions()` or the grouping differs from the snapshot's; "Recompute", the grouping toggle
+  and "Rebuild map data" go through the store. Pairs are read in keyset-paged chunks into a `PairTable`.
 - The map reads the long-term aggregates `bssid_node` / `bssid_pair` (`map/Aggregates`, upserted per scan in the sightings' transaction, nodes pruned after 365 days); `Aggregates.rebuild` recreates them from raw sightings (startup backfill, map ⋮ "Rebuild map data"); `--ei bench 50` on `DebugTriggerReceiver` times a 1 225-pair update.
 - Settings' "Stored data" counts come from `DataStatsDao` (read-only aggregate `Flow`s; no entities).
 - Locations are shown as `LocationChip` / `LocationDot` (colour + icon from

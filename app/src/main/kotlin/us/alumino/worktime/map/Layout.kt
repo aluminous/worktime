@@ -1,6 +1,6 @@
 package us.alumino.worktime.map
 
-import java.util.PriorityQueue
+import java.util.stream.IntStream
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -76,10 +76,21 @@ object Layout {
     fun compute(graph: CoGraph, previous: Map<String, Point> = emptyMap(), aspect: Double = 1.0): MapLayout =
         pack(solve(graph, previous), aspect)
 
-    /** The stress solve of every component (the expensive part). */
-    fun solve(graph: CoGraph, previous: Map<String, Point> = emptyMap()): SolvedLayout {
-        val solved = graph.components.map { comp ->
-            if (comp.size == 1) null else Component(graph, comp).also { it.solve(previous) }
+    /**
+     * The stress solve of every component (the expensive part). Components are independent,
+     * so with [parallel] they are solved on the common fork-join pool; each writes only its
+     * own slot and the totals are summed in component order afterwards, so the result is the
+     * same as solving them one after the other.
+     */
+    fun solve(graph: CoGraph, previous: Map<String, Point> = emptyMap(), parallel: Boolean = true): SolvedLayout {
+        val adjacency = Adjacency(graph)
+        val local = IntArray(graph.nodes.size)
+        for (comp in graph.components) comp.forEachIndexed { i, g -> local[g] = i }
+        val solved = arrayOfNulls<Component.Result>(graph.components.size)
+        val range = IntStream.range(0, graph.components.size)
+        (if (parallel) range.parallel() else range).forEach { k ->
+            val comp = graph.components[k]
+            if (comp.size > 1) solved[k] = Component(graph, comp, adjacency, local).solve(previous)
         }
         var raw = 0.0
         var norm = 0.0
@@ -89,7 +100,7 @@ object Layout {
             norm += c.norm
             iterations = max(iterations, c.iterations)
         }
-        return SolvedLayout(graph, solved.map { it?.part() }, if (norm > 0) raw / norm else 0.0, iterations)
+        return SolvedLayout(graph, solved.map { it?.part }, if (norm > 0) raw / norm else 0.0, iterations)
     }
 
     /**
@@ -220,85 +231,259 @@ object Layout {
         return SolvedLayout(solved.graph, parts, solved.stress, solved.iterations)
     }
 
-    /** One connected component with ≥ 2 nodes, in local indices 0 until n. */
-    private class Component(graph: CoGraph, private val members: List<Int>) {
+    /**
+     * The undirected adjacency of a whole graph in CSR form: the edges at node i are
+     * [to] / [len] / [conf] at [start] (i) until [start] (i + 1), in [CoGraph.edges] order.
+     * Built once per solve and shared by every component, instead of each component
+     * scanning all edges for its own.
+     */
+    private class Adjacency(graph: CoGraph) {
+        val start = IntArray(graph.nodes.size + 1)
+        val to = IntArray(2 * graph.edges.size)
+        val len = DoubleArray(to.size)
+        val conf = DoubleArray(to.size)
+
+        init {
+            for (e in graph.edges) {
+                start[e.a + 1]++
+                start[e.b + 1]++
+            }
+            for (i in 1 until start.size) start[i] += start[i - 1]
+            val next = start.copyOf()
+            fun add(u: Int, v: Int, e: Edge) {
+                val k = next[u]++
+                to[k] = v
+                len[k] = e.distance
+                conf[k] = e.weight
+            }
+            for (e in graph.edges) {
+                add(e.a, e.b, e)
+                add(e.b, e.a, e)
+            }
+        }
+    }
+
+    /**
+     * Binary min-heap of (distance, node) for Dijkstra, ties by node, with lazy deletion
+     * (a node is pushed again when its distance drops; stale entries are skipped on pop),
+     * on primitive arrays: a PriorityQueue of boxed pairs cost more than the search itself.
+     */
+    private class Heap(capacity: Int) {
+        private var keys = DoubleArray(capacity)
+        private var vals = IntArray(capacity)
+        var size = 0
+            private set
+
+        private fun less(a: Int, b: Int) = keys[a] < keys[b] || (keys[a] == keys[b] && vals[a] < vals[b])
+
+        private fun swap(a: Int, b: Int) {
+            val k = keys[a]; keys[a] = keys[b]; keys[b] = k
+            val v = vals[a]; vals[a] = vals[b]; vals[b] = v
+        }
+
+        fun push(key: Double, value: Int) {
+            if (size == keys.size) {
+                keys = keys.copyOf(2 * size)
+                vals = vals.copyOf(2 * size)
+            }
+            keys[size] = key
+            vals[size] = value
+            var c = size++
+            while (c > 0) {
+                val p = (c - 1) / 2
+                if (!less(c, p)) break
+                swap(c, p)
+                c = p
+            }
+        }
+
+        /** Key of the minimum; call before [pop]. */
+        fun topKey() = keys[0]
+
+        /** Removes the minimum and returns its node. */
+        fun pop(): Int {
+            val top = vals[0]
+            size--
+            keys[0] = keys[size]
+            vals[0] = vals[size]
+            var p = 0
+            while (true) {
+                val l = 2 * p + 1
+                if (l >= size) break
+                val c = if (l + 1 < size && less(l + 1, l)) l + 1 else l
+                if (!less(c, p)) break
+                swap(c, p)
+                p = c
+            }
+            return top
+        }
+
+        fun clear() {
+            size = 0
+        }
+    }
+
+    /**
+     * One connected component with ≥ 2 nodes, in local indices 0 until n ([local] maps a
+     * graph node to its index within its own component).
+     */
+    private class Component(graph: CoGraph, private val members: List<Int>, all: Adjacency, local: IntArray) {
         val n = members.size
         private val xs = DoubleArray(n)
         private val ys = DoubleArray(n)
         private val bssids = members.map { graph.nodes[it].bssid }
 
-        /** Adjacency: neighbour, edge length, edge confidence. */
-        private val adj = Array(n) { ArrayList<Triple<Int, Double, Double>>() }
+        /** Local adjacency (CSR, as [Adjacency]): neighbour, edge length, edge confidence. */
+        private val adjStart = IntArray(n + 1)
+        private val adjTo: IntArray
+        private val adjLen: DoubleArray
+        private val adjConf: DoubleArray
 
-        /** Sources of the distance rows: every node, or the pivots of the sparse fallback. */
+        /** Sources of the distance rows: every node ([floyd]), or the pivots of the sparse fallback ([dijkstra]). */
         private val sources: IntArray
         private val rows: Array<DoubleArray>
 
-        /** Stress terms per node: partner, target distance, weight (symmetric). */
-        private val termJ: Array<IntArray>
-        private val termD: Array<DoubleArray>
-        private val termW: Array<DoubleArray>
+        /**
+         * Stress terms (CSR): node i's partners are [termJ] at [termStart] (i) until
+         * [termStart] (i + 1), with target distance [termD] and weight [termW]; every pair
+         * appears at both ends. The order is the one the update sums in.
+         */
+        private val termStart = IntArray(n + 1)
+        private val termJ: IntArray
+        private val termD: DoubleArray
+        private val termW: DoubleArray
 
-        var rawStress = 0.0
-        var norm = 0.0
-        var iterations = 0
-        var width = 0.0
-        var height = 0.0
+        private var rawStress = 0.0
+        private var norm = 0.0
+        private var iterations = 0
+
+        /** What a solve leaves behind; the solver state (distance rows, terms) can go. */
+        class Result(val part: SolvedLayout.Part, val rawStress: Double, val norm: Double, val iterations: Int)
 
         init {
-            val local = HashMap<Int, Int>(n * 2).apply { members.forEachIndexed { i, g -> put(g, i) } }
-            for (e in graph.edges) {
-                val a = local[e.a] ?: continue
-                val b = local[e.b] ?: continue
-                adj[a] += Triple(b, e.distance, e.weight)
-                adj[b] += Triple(a, e.distance, e.weight)
-            }
-            sources = if (n <= MAX_FULL) IntArray(n) { it }
-            else (0 until n).sortedWith(compareByDescending<Int> { adj[it].size }.thenBy { it })
-                .take(PIVOTS).toIntArray()
-            rows = Array(sources.size) { dijkstra(sources[it]) }
-
-            val terms = Array(n) { LinkedHashMap<Int, Pair<Double, Double>>() }
-            fun addTerm(i: Int, j: Int, d: Double, conf: Double) {
-                val w = conf / (d * d)
-                terms[i][j] = d to w
-                terms[j][i] = d to w
-            }
-            val conf = Array(n) { i -> adj[i].associate { (j, _, c) -> j to c } }
-            if (n <= MAX_FULL) {
-                for (i in 0 until n) for (j in i + 1 until n) addTerm(i, j, rows[i][j], conf[i][j] ?: 1.0)
-            } else {
-                // Sparse fallback: edges (at their own length; no row for non-pivots) plus pivot rows.
-                for (i in 0 until n) for ((j, len, c) in adj[i]) if (i < j) addTerm(i, j, len, c)
-                for ((r, p) in sources.withIndex()) for (j in 0 until n) {
-                    if (j != p && terms[p][j] == null) addTerm(p, j, rows[r][j], 1.0)
+            for (i in 0 until n) adjStart[i + 1] = adjStart[i] + all.start[members[i] + 1] - all.start[members[i]]
+            adjTo = IntArray(adjStart[n])
+            adjLen = DoubleArray(adjTo.size)
+            adjConf = DoubleArray(adjTo.size)
+            for (i in 0 until n) {
+                var k = adjStart[i]
+                for (e in all.start[members[i]] until all.start[members[i] + 1]) {
+                    adjTo[k] = local[all.to[e]]
+                    adjLen[k] = all.len[e]
+                    adjConf[k] = all.conf[e]
+                    k++
                 }
             }
-            termJ = Array(n) { terms[it].keys.toIntArray() }
-            termD = Array(n) { terms[it].values.map { v -> v.first }.toDoubleArray() }
-            termW = Array(n) { terms[it].values.map { v -> v.second }.toDoubleArray() }
+            sources = if (n <= MAX_FULL) IntArray(n) { it }
+            else (0 until n).sortedWith(compareByDescending<Int> { adjStart[it + 1] - adjStart[it] }.thenBy { it })
+                .take(PIVOTS).toIntArray()
+            rows = if (n <= MAX_FULL) floyd() else Heap(adjTo.size + 1).let { heap -> Array(sources.size) { dijkstra(sources[it], heap) } }
+
+            // Count, then fill: the same pair sequence twice, so every node's terms keep the
+            // order in which its pairs come up.
+            val count = IntArray(n)
+            forEachPair { i, j, _, _ ->
+                count[i]++
+                count[j]++
+            }
+            for (i in 0 until n) termStart[i + 1] = termStart[i] + count[i]
+            termJ = IntArray(termStart[n])
+            termD = DoubleArray(termJ.size)
+            termW = DoubleArray(termJ.size)
+            val next = termStart.copyOf()
+            forEachPair { i, j, d, conf ->
+                val w = conf / (d * d)
+                var k = next[i]++
+                termJ[k] = j; termD[k] = d; termW[k] = w
+                k = next[j]++
+                termJ[k] = i; termD[k] = d; termW[k] = w
+            }
         }
 
-        private fun dijkstra(src: Int): DoubleArray {
+        /**
+         * Every stress pair once, as (i, j, target distance, confidence). Full model: all
+         * pairs i < j at their shortest-path distance, at the edge's confidence if adjacent
+         * (else 1). Sparse fallback: the edges at their own length (non-pivots have no
+         * distance row), then each pivot's row to every node it has no term with yet.
+         */
+        private inline fun forEachPair(f: (Int, Int, Double, Double) -> Unit) {
+            if (n <= MAX_FULL) {
+                val conf = DoubleArray(n)
+                for (i in 0 until n) {
+                    conf.fill(1.0)
+                    for (k in adjStart[i] until adjStart[i + 1]) conf[adjTo[k]] = adjConf[k]
+                    val row = rows[i]
+                    for (j in i + 1 until n) f(i, j, row[j], conf[j])
+                }
+            } else {
+                for (i in 0 until n) for (k in adjStart[i] until adjStart[i + 1]) {
+                    if (i < adjTo[k]) f(i, adjTo[k], adjLen[k], adjConf[k])
+                }
+                // has[r][j]: pivot r already has a term with j (an edge, or an earlier pivot's row).
+                val pivot = IntArray(n) { -1 }
+                sources.forEachIndexed { r, p -> pivot[p] = r }
+                val has = Array(sources.size) { r ->
+                    val p = sources[r]
+                    BooleanArray(n).also { h -> for (k in adjStart[p] until adjStart[p + 1]) h[adjTo[k]] = true }
+                }
+                for ((r, p) in sources.withIndex()) for (j in 0 until n) {
+                    if (j == p || has[r][j]) continue
+                    has[r][j] = true
+                    if (pivot[j] >= 0) has[pivot[j]][p] = true
+                    f(p, j, rows[r][j], 1.0)
+                }
+            }
+        }
+
+        /**
+         * All-pairs shortest paths by Floyd–Warshall, for the full model. O(n³) with a
+         * branch-free inner loop over flat rows beats n Dijkstra runs on these components
+         * (one-off places and offices are near-cliques, so E ≈ n²/2): 31 vs 81 ms on the
+         * `real` world. Row i, column j is the distance i → j.
+         */
+        private fun floyd(): Array<DoubleArray> {
+            val d = Array(n) { DoubleArray(n) { Double.POSITIVE_INFINITY } }
+            for (i in 0 until n) {
+                d[i][i] = 0.0
+                for (k in adjStart[i] until adjStart[i + 1]) if (adjLen[k] < d[i][adjTo[k]]) d[i][adjTo[k]] = adjLen[k]
+            }
+            for (k in 0 until n) {
+                val rk = d[k]
+                for (i in 0 until n) {
+                    val ri = d[i]
+                    val dik = ri[k]
+                    if (dik == Double.POSITIVE_INFINITY) continue
+                    for (j in 0 until n) {
+                        val v = dik + rk[j]
+                        if (v < ri[j]) ri[j] = v
+                    }
+                }
+            }
+            return d
+        }
+
+        private fun dijkstra(src: Int, heap: Heap): DoubleArray {
             val dist = DoubleArray(n) { Double.POSITIVE_INFINITY }
             dist[src] = 0.0
-            val queue = PriorityQueue<Pair<Double, Int>>(compareBy({ it.first }, { it.second }))
-            queue += 0.0 to src
-            while (queue.isNotEmpty()) {
-                val (d, u) = queue.poll()!!
+            heap.clear()
+            heap.push(0.0, src)
+            while (heap.size > 0) {
+                val d = heap.topKey()
+                val u = heap.pop()
                 if (d > dist[u]) continue
-                for ((v, len, _) in adj[u]) {
-                    val nd = d + len
+                for (k in adjStart[u] until adjStart[u + 1]) {
+                    val v = adjTo[k]
+                    val nd = d + adjLen[k]
                     if (nd < dist[v]) {
                         dist[v] = nd
-                        queue += nd to v
+                        heap.push(nd, v)
                     }
                 }
             }
             return dist
         }
 
-        fun solve(previous: Map<String, Point>) {
+        fun solve(previous: Map<String, Point>): Result {
             val placed = BooleanArray(n)
             for (i in 0 until n) previous[bssids[i]]?.let {
                 xs[i] = it.x
@@ -318,8 +503,7 @@ object Layout {
                 xs[i] -= minX
                 ys[i] -= minY
             }
-            width = xs.max()
-            height = ys.max()
+            return Result(SolvedLayout.Part(members, xs, ys, xs.max(), ys.max()), rawStress, norm, iterations)
         }
 
         /**
@@ -332,11 +516,15 @@ object Layout {
                 progress = false
                 for (i in 0 until n) {
                     if (placed[i]) continue
-                    val nb = adj[i].filter { placed[it.first] }.minByOrNull { it.second } ?: continue
+                    var nb = -1
+                    for (k in adjStart[i] until adjStart[i + 1]) {
+                        if (placed[adjTo[k]] && (nb < 0 || adjLen[k] < adjLen[nb])) nb = k
+                    }
+                    if (nb < 0) continue
                     val angle = i * GOLDEN_ANGLE
-                    val r = min(NEW_NODE_OFFSET_M, nb.second)
-                    xs[i] = xs[nb.first] + r * cos(angle)
-                    ys[i] = ys[nb.first] + r * sin(angle)
+                    val r = min(NEW_NODE_OFFSET_M, adjLen[nb])
+                    xs[i] = xs[adjTo[nb]] + r * cos(angle)
+                    ys[i] = ys[adjTo[nb]] + r * sin(angle)
                     placed[i] = true
                     progress = true
                 }
@@ -345,7 +533,7 @@ object Layout {
 
         /** Tiny components: a regular polygon with the mean target distance as side. */
         private fun circle() {
-            val side = (0 until n).flatMap { i -> termD[i].asList() }.average()
+            val side = termD.average()
             val radius = if (n == 2) side / 2 else side / sqrt(3.0)
             for (i in 0 until n) {
                 val a = 2 * Math.PI * i / n
@@ -446,48 +634,100 @@ object Layout {
             }
         }
 
+        /**
+         * Localized SMACOF sweeps until the relative stress decrease drops below [TOLERANCE].
+         *
+         * Each sweep also sums the stress of the positions it starts from: when node i is
+         * about to move, its partners j > i have not moved yet either, so its terms with them
+         * are exactly the stress terms of the previous positions, at no extra distance
+         * evaluations. The stress of sweep k's result is therefore known only after sweep
+         * k + 1, so the positions before each sweep are kept and restored when they already
+         * met the tolerance: same iterations and positions as evaluating stress after every
+         * sweep, at about half the cost.
+         */
         private fun iterate() {
-            var prev = stress()
+            val keptX = DoubleArray(n)
+            val keptY = DoubleArray(n)
+            fun keep() {
+                xs.copyInto(keptX)
+                ys.copyInto(keptY)
+            }
+            fun restore() {
+                keptX.copyInto(xs)
+                keptY.copyInto(ys)
+            }
             iterations = 0
-            while (iterations < MAX_ITERATIONS && prev > 0) {
-                for (i in 0 until n) {
-                    // x_i ← Σ w_ij (x_j + d_ij (x_i − x_j) / |x_i − x_j|) / Σ w_ij
-                    var sx = 0.0
-                    var sy = 0.0
-                    var sw = 0.0
-                    val js = termJ[i]
-                    for (t in js.indices) {
-                        val j = js[t]
-                        var dx = xs[i] - xs[j]
-                        var dy = ys[i] - ys[j]
-                        var len = hypot(dx, dy)
-                        if (len < 1e-9) {
-                            // Coincident nodes: push apart in a fixed direction to stay deterministic.
-                            val a = (i * 31 + j * 17) * GOLDEN_ANGLE
-                            dx = cos(a)
-                            dy = sin(a)
-                            len = 1.0
-                        }
-                        val w = termW[i][t]
-                        val d = termD[i][t]
-                        sx += w * (xs[j] + d * dx / len)
-                        sy += w * (ys[j] + d * dy / len)
-                        sw += w
+            var prev = if (MAX_ITERATIONS > 0) {
+                keep()
+                sweep()
+            } else {
+                stress()
+            }
+            if (prev <= 0 || MAX_ITERATIONS == 0) {
+                restore()
+            } else {
+                iterations = 1
+                while (true) {
+                    if (iterations == MAX_ITERATIONS) {
+                        prev = stress()
+                        break
                     }
-                    if (sw > 0) {
-                        xs[i] = sx / sw
-                        ys[i] = sy / sw
+                    keep()
+                    val s = sweep()
+                    val change = (prev - s) / prev
+                    prev = s
+                    if (change < TOLERANCE || s <= 0) {
+                        restore()
+                        break
                     }
+                    iterations++
                 }
-                iterations++
-                val s = stress()
-                val change = (prev - s) / prev
-                prev = s
-                if (change < TOLERANCE) break
             }
             rawStress = prev
             norm = 0.0
             forEachTerm { _, _, d, w -> norm += w * d * d }
+        }
+
+        /**
+         * One localized SMACOF sweep: x_i ← Σ w_ij (x_j + d_ij (x_i − x_j) / |x_i − x_j|) / Σ w_ij,
+         * node by node. Returns the stress of the positions before the sweep.
+         */
+        private fun sweep(): Double {
+            var stress = 0.0
+            for (i in 0 until n) {
+                val xi = xs[i]
+                val yi = ys[i]
+                var sx = 0.0
+                var sy = 0.0
+                var sw = 0.0
+                for (t in termStart[i] until termStart[i + 1]) {
+                    val j = termJ[t]
+                    var dx = xi - xs[j]
+                    var dy = yi - ys[j]
+                    var len = sqrt(dx * dx + dy * dy)
+                    val w = termW[t]
+                    val d = termD[t]
+                    if (j > i) {
+                        val e = len - d
+                        stress += w * e * e
+                    }
+                    if (len < 1e-9) {
+                        // Coincident nodes: push apart in a fixed direction to stay deterministic.
+                        val a = (i * 31 + j * 17) * GOLDEN_ANGLE
+                        dx = cos(a)
+                        dy = sin(a)
+                        len = 1.0
+                    }
+                    sx += w * (xs[j] + d * dx / len)
+                    sy += w * (ys[j] + d * dy / len)
+                    sw += w
+                }
+                if (sw > 0) {
+                    xs[i] = sx / sw
+                    ys[i] = sy / sw
+                }
+            }
+            return stress
         }
 
         /** Σ over unordered pairs of w (|xi − xj| − d)². */
@@ -501,15 +741,16 @@ object Layout {
         }
 
         private inline fun forEachTerm(f: (Int, Int, Double, Double) -> Unit) {
-            for (i in 0 until n) {
-                val js = termJ[i]
-                for (t in js.indices) if (js[t] > i) f(i, js[t], termD[i][t], termW[i][t])
+            for (i in 0 until n) for (t in termStart[i] until termStart[i + 1]) {
+                if (termJ[t] > i) f(i, termJ[t], termD[t], termW[t])
             }
         }
 
-        private fun dist(i: Int, j: Int) = hypot(xs[i] - xs[j], ys[i] - ys[j])
-
-        /** The solved local positions (copies; the solver state can go). */
-        fun part() = SolvedLayout.Part(members, xs.copyOf(), ys.copyOf(), width, height)
+        private fun dist(i: Int, j: Int): Double {
+            val dx = xs[i] - xs[j]
+            val dy = ys[i] - ys[j]
+            return sqrt(dx * dx + dy * dy)
+        }
     }
 }
+

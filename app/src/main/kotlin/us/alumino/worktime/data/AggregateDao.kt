@@ -4,6 +4,7 @@ import androidx.room.Dao
 import androidx.room.Insert
 import androidx.room.Query
 import androidx.room.Transaction
+import kotlinx.coroutines.flow.Flow
 
 /**
  * The map's long-term aggregates (bssid_node, bssid_pair). Each upsert is one SQL
@@ -92,9 +93,31 @@ interface AggregateDao {
     @Query("SELECT * FROM bssid_node")
     suspend fun nodes(): List<NodeAgg>
 
-    /** Pairs seen together at least [minCount] times (the map ignores the rest). */
-    @Query("SELECT * FROM bssid_pair WHERE count >= :minCount")
-    suspend fun pairs(minCount: Int): List<PairAgg>
+    /**
+     * The next [limit] pairs with count ≥ [minCount] after (afterA, afterB) in primary-key
+     * order; start with ("", ""). Keyset paging: `a >= :afterA` lets SQLite seek in the
+     * primary-key index, so every page costs the same however far in it is (OFFSET would
+     * rescan everything before it).
+     */
+    @Query(
+        """
+        SELECT * FROM bssid_pair
+        WHERE count >= :minCount AND a >= :afterA AND (a > :afterA OR b > :afterB)
+        ORDER BY a, b LIMIT :limit
+        """
+    )
+    suspend fun pairsAfter(minCount: Int, afterA: String, afterB: String, limit: Int): List<PairAgg>
+
+    /**
+     * Cheap fingerprint of the aggregates: every recorded scan adds to [MapVersion.scans]
+     * (or, for a lone network, moves [MapVersion.lastSeenMs]) and pruning changes
+     * [MapVersion.nodes]. Re-emits whenever bssid_node is written, e.g. when a scan lands.
+     */
+    @Query(VERSION)
+    fun versions(): Flow<MapVersion>
+
+    @Query(VERSION)
+    suspend fun version(): MapVersion
 
     /** Scans that saw at least two networks since [sinceMs]: the map's "n scans". */
     @Query("SELECT COUNT(*) FROM scan_event WHERE resultCount >= 2 AND scannedAtMs >= :sinceMs")
@@ -126,3 +149,9 @@ interface AggregateDao {
         insertPairs(pairs)
     }
 }
+
+private const val VERSION =
+    "SELECT COUNT(*) AS nodes, COALESCE(SUM(scans), 0) AS scans, COALESCE(MAX(lastSeenMs), 0) AS lastSeenMs FROM bssid_node"
+
+/** See [AggregateDao.versions]. */
+data class MapVersion(val nodes: Int, val scans: Long, val lastSeenMs: Long)

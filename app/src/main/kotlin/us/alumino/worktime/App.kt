@@ -11,6 +11,8 @@ import kotlinx.coroutines.launch
 import us.alumino.worktime.data.AppDatabase
 import us.alumino.worktime.data.LocationRepository
 import us.alumino.worktime.map.Aggregates
+import us.alumino.worktime.map.AppMapSource
+import us.alumino.worktime.map.MapStore
 
 const val TAG = "WorkTime"
 
@@ -22,6 +24,9 @@ class App : Application() {
 
     /** Process-lifetime scope for fire-and-forget background work. */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    /** The map's snapshot and its background refreshes (MapScreen). */
+    val mapStore: MapStore by lazy { MapStore(AppMapSource(this), appScope) }
 
     override fun onCreate() {
         super.onCreate()
@@ -48,6 +53,15 @@ class App : Application() {
                 }
             }
         }
+    }
+
+    /**
+     * In the background and asked for memory: drop the map snapshot (tens of MB with a
+     * large map). Not on UI_HIDDEN, so switching apps briefly keeps the instant reopen.
+     */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (level >= TRIM_MEMORY_BACKGROUND) mapStore.release()
     }
 
     companion object {

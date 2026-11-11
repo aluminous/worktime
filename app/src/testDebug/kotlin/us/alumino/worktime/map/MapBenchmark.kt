@@ -2,6 +2,7 @@ package us.alumino.worktime.map
 
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import us.alumino.worktime.data.MapVersion
 import us.alumino.worktime.data.SightingRow
 import us.alumino.worktime.debug.SyntheticWorld
 import java.io.File
@@ -9,8 +10,10 @@ import java.lang.management.ManagementFactory
 
 /**
  * The map pipeline's stages on [SyntheticWorld] presets: median wall time and allocated
- * bytes of [RUNS] runs after [WARMUP] warm-up runs, plus the graph's shape. Prints a
- * report and writes it to `app/build/reports/map-bench/<preset>.md`.
+ * bytes of [RUNS] runs after [WARMUP] warm-up runs, plus the graph's shape and the heap a
+ * snapshot keeps. Prints a report and writes it to `app/build/reports/map-bench/<preset>.md`.
+ * Allocation is counted on the calling thread only, so it leaves out the parallel solves'
+ * and Louvain's worker threads (the sequential solve rows show the solver's share).
  *
  * Skipped unless MAP_BENCH is set ("real", "year", or anything else for both):
  *
@@ -53,11 +56,6 @@ class MapBenchmark {
         return result as T
     }
 
-    private fun graphOf(rows: List<SightingRow>, grouping: Boolean = false): CoGraph {
-        val (nodes, pairs) = Aggregates.fromRows(rows)
-        return Cooccurrence.build(nodes, pairs.filter { it.count >= Cooccurrence.MIN_COUNT }, grouping, rows.distinctBy { it.eventId }.size)
-    }
-
     private fun MapLayout.positions(g: CoGraph) = g.nodes.indices.associate { g.nodes[it].bssid to (x(it) to y(it)) }
 
     private fun bench(preset: SyntheticWorld.Preset) {
@@ -74,17 +72,52 @@ class MapBenchmark {
 
         // Warm start as on a reopen after two more days of scans: the layout of the data without them.
         val cutoff = rows.last().scannedAtMs - 2 * SyntheticWorld.DAY_MS
-        val before = graphOf(rows.filter { it.scannedAtMs < cutoff })
+        val beforeRows = rows.filter { it.scannedAtMs < cutoff }
+        val (beforeNodes, beforeAll) = Aggregates.fromRows(beforeRows)
+        val beforePairs = beforeAll.filter { it.count >= Cooccurrence.MIN_COUNT }
+        val before = Cooccurrence.build(beforeNodes, beforePairs, false, 0)
         val stored = Layout.pack(Layout.solve(before), 1.0).positions(before)
         val previous = stored.mapValues { (_, p) -> Point(p.first.toDouble(), p.second.toDouble()) }
 
-        val graph = stages.time("graph build (grouping off)") { Cooccurrence.build(nodes, pairs, false, scans) }
-        val grouped = stages.time("graph build (grouping on)") { Cooccurrence.build(nodes, pairs, true, scans) }
+        val table = stages.time("pair table, pages of $PAGE") {
+            PairTable.Builder(nodes).apply { pairs.chunked(PAGE).forEach { add(it) } }.build()
+        }
+        val graph = stages.time("graph build (grouping off)") { Cooccurrence.build(table, false, scans) }
+        val grouped = stages.time("graph build (grouping on)") { Cooccurrence.build(table, true, scans) }
         val cold = stages.time("cold solve") { Layout.solve(graph) }
         val warm = stages.time("warm solve") { Layout.solve(graph, previous) }
+        stages.time("cold solve, sequential") { Layout.solve(graph, parallel = false) }
+        stages.time("warm solve, sequential") { Layout.solve(graph, previous, parallel = false) }
         val aligned = stages.time("align") { Layout.align(stored, warm) }
         stages.time("pack") { Layout.pack(aligned, 1.0) }
         val communities = stages.time("communities") { Communities.detect(graph) }
+
+        // The whole pipeline as MapStore runs it (grouping on, as in the app by default): a first
+        // open after "Recompute" (cold, nothing on screen) and a refresh after two more days of
+        // scans (warm from the stored layout, aligned to the snapshot on screen).
+        val version = MapVersion(nodes.size, 0, 0)
+        val input = MapInput(table, scans, nodes.minOf { it.firstSeenMs }, version)
+        val coldSnapshot = stages.time("pipeline, cold") { MapPipeline.run(input, true, emptyMap(), null) }
+        val beforeSnapshot = MapPipeline.run(MapInput(PairTable.of(beforeNodes, beforePairs), 0, null, version), true, emptyMap(), null)
+        val storedGrouped = beforeSnapshot.graph.nodes.indices.associate {
+            beforeSnapshot.graph.nodes[it].bssid to Point(beforeSnapshot.reference.x(it).toDouble(), beforeSnapshot.reference.y(it).toDouble())
+        }
+        stages.time("pipeline, warm") { MapPipeline.run(input, true, storedGrouped, beforeSnapshot) }
+
+        // Heap a snapshot keeps (the screen holds one, two during a refresh), and the pair table's.
+        fun used(): Long {
+            repeat(3) { System.gc() }
+            return Runtime.getRuntime().totalMemory() - Runtime.getRuntime().freeMemory()
+        }
+        var kept: Any? = null
+        val base = used()
+        kept = MapPipeline.run(input, true, emptyMap(), null)
+        val snapshotBytes = used() - base
+        kept = null
+        val base2 = used()
+        kept = PairTable.of(nodes, pairs)
+        val tableBytes = used() - base2
+        kept.hashCode()
 
         val sizes = graph.components.map { it.size }
         fun count(range: IntRange) = sizes.count { it in range }
@@ -102,6 +135,8 @@ class MapBenchmark {
             appendLine("- components by size: 1: ${count(1..1)}, 2–9: ${count(2..9)}, 10–49: ${count(10..49)}, 50–199: ${count(50..199)}, 200+: ${count(200..Int.MAX_VALUE)}")
             appendLine("- communities: ${communities.size} (${communities.count { it.size > 1 }} with ≥ 2 nodes); warm start from ${previous.size} stored positions")
             appendLine("- solve: cold stress %.4f / %d iterations, warm stress %.4f / %d iterations".format(cold.stress, cold.iterations, warm.stress, warm.iterations))
+            appendLine("- pipeline (grouping on): ${coldSnapshot.graph.nodes.size} nodes, ${coldSnapshot.graph.edges.size} edges, ${coldSnapshot.communities.size} communities")
+            appendLine("- heap kept: snapshot %.1f MB, pair table %.1f MB (JVM object layout; ART's is similar)".format(snapshotBytes / 1e6, tableBytes / 1e6))
             appendLine()
             appendLine("## Stages")
             appendLine()
@@ -116,6 +151,8 @@ class MapBenchmark {
 
     private companion object {
         const val RUNS = 5
+        /** Rows per keyset-paged query, as AppMapSource reads them. */
+        const val PAGE = 8192
         const val WARMUP = 2
         val PRESETS = SyntheticWorld.Preset.entries.map { it.name.lowercase() }
     }

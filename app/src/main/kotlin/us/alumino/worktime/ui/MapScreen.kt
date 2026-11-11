@@ -51,7 +51,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -68,8 +67,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
-import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.compose.ui.text.TextLayoutResult
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.font.FontFamily
@@ -79,12 +81,9 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
 import us.alumino.worktime.App
 import us.alumino.worktime.R
 import us.alumino.worktime.TAG
@@ -92,16 +91,11 @@ import us.alumino.worktime.data.LastScanSighting
 import us.alumino.worktime.data.Location
 import us.alumino.worktime.data.LocationWithBssids
 import us.alumino.worktime.data.Sightings
-import us.alumino.worktime.map.Aggregates
 import us.alumino.worktime.map.CoGraph
-import us.alumino.worktime.map.Communities
-import us.alumino.worktime.map.Cooccurrence
 import us.alumino.worktime.map.Layout
-import us.alumino.worktime.map.LayoutStore
 import us.alumino.worktime.map.MapLayout
+import us.alumino.worktime.map.MapSnapshot
 import us.alumino.worktime.map.Node
-import us.alumino.worktime.map.SolvedLayout
-import us.alumino.worktime.map.StageTimer
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.ln
@@ -109,16 +103,6 @@ import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
-
-/**
- * The graph and its per-component layouts; packing to the canvas happens in [MapCanvas].
- * [sinceMs] is the earliest first sighting in the aggregates (the map's horizon).
- */
-private class MapData(val graph: CoGraph, val solved: SolvedLayout, val sinceMs: Long?)
-
-/** Packed positions (metres) by BSSID: what [Layout.align] fits a new solve to. */
-private fun MapLayout.positions(g: CoGraph): Map<String, Pair<Float, Float>> =
-    g.nodes.indices.associate { g.nodes[it].bssid to (x(it) to y(it)) }
 
 /** SSID first, if any, then [Node.shortLabel] ("Guest dd:69:ed"): the label when zoomed in. */
 private fun Node.longLabel(): String = if (ssid.isEmpty()) shortLabel else "$ssid $shortLabel"
@@ -168,8 +152,8 @@ private fun lerp(a: Offset, b: Offset, t: Float) = a + (b - a) * t
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
-    val ctx = LocalContext.current
-    val store = remember { LayoutStore(ctx) }
+    val store = App.instance.mapStore
+    val openedAt = remember { SystemClock.elapsedRealtime() }
     val locations by remember { App.instance.locations.locations() }.collectAsState(initial = emptyList())
     val latest by remember { App.instance.db.sightingDao().lastScan() }.collectAsState(initial = emptyList())
     // null while loading, so the "nothing stored" note doesn't flash.
@@ -182,67 +166,23 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
     val lastScan = if (forSlot) slotScan.orEmpty() else latest
     val lastRssi = remember(lastScan) { lastScan.associate { it.bssid to it.rssi } }
 
-    // Bumped by "Recompute" and the grouping toggle; each value runs the pipeline once.
-    var generation by remember { mutableIntStateOf(0) }
+    val state by store.state.collectAsState()
+    val data = state.snapshot
+    // The cached map is drawn at once; while the screen is started, every change to the
+    // aggregates (and this open) asks the store for a background refresh if it is stale.
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { store.watch() }
+    }
     var grouping by remember { mutableStateOf(App.instance.prefs.mapGroupAps) }
     var menuOpen by remember { mutableStateOf(false) }
     var confirmRebuild by remember { mutableStateOf(false) }
-    var rebuilding by remember { mutableStateOf(false) }
-    val screenScope = rememberCoroutineScope()
-    var data by remember { mutableStateOf<MapData?>(null) }
-    var loading by remember { mutableStateOf(true) }
-    var failed by remember { mutableStateOf(false) }
-    var selected by remember { mutableStateOf<Int?>(null) }
-
-    LaunchedEffect(generation) {
-        loading = true
-        try {
-            val timer = StageTimer()
-            val dao = App.instance.db.aggregateDao()
-            val nodes = dao.nodes()
-            val pairs = dao.pairs(Cooccurrence.MIN_COUNT)
-            val sinceMs = nodes.minOfOrNull { it.firstSeenMs }
-            val scanCount = dao.scanCount(sinceMs ?: 0)
-            timer.lap("query")
-            val old = data
-            // O(pairs) to build and O(n²) per layout iteration: keep it off the main thread.
-            val next = withContext(Dispatchers.Default) {
-                val graph = Cooccurrence.build(nodes, pairs, grouping, scanCount)
-                timer.lap("graph")
-                val stored = store.load()
-                // Turn each group to match the picture on screen (or the stored one), so a
-                // recompute from MDS does not come out rotated or mirrored.
-                val previous = old?.let { Layout.pack(it.solved, 1.0).positions(it.graph) }
-                    ?: stored.mapValues { (_, p) -> p.x.toFloat() to p.y.toFloat() }
-                timer.lap("load")
-                val solved = Layout.solve(graph, stored)
-                timer.lap("solve")
-                val aligned = Layout.align(previous, solved)
-                timer.lap("align")
-                // Stored positions only matter within a component, so any packing will do.
-                val packed = Layout.pack(aligned, 1.0)
-                timer.lap("pack")
-                store.save(graph, packed)
-                timer.lap("save")
-                MapData(graph, aligned, sinceMs) to stored.isEmpty()
-            }
-            data = next.first
-            val g = next.first.graph
-            Log.i(
-                TAG,
-                "map: refresh $timer · ${g.nodes.size} nodes, ${g.edges.size} edges, " +
-                    "${g.components.size} components · ${if (next.second) "cold" else "warm"} start, " +
-                    "grouping ${if (grouping) "on" else "off"}",
-            )
-            failed = false
-        } catch (e: CancellationException) {
-            throw e
-        } catch (e: Exception) {
-            Log.e(TAG, "map: computation failed", e)
-            failed = true
-        }
-        loading = false
-    }
+    // By BSSID (group key), so a refresh that renumbers the nodes keeps the sheet on the same node.
+    var selected by remember { mutableStateOf<String?>(null) }
+    val selectedIndex = selected?.let { data?.indexOf(it) }
+    // The node is gone from a new snapshot (e.g. after a rebuild): close its sheet for good.
+    LaunchedEffect(data) { if (data != null && selected != null && selectedIndex == null) selected = null }
+    val busy = state.refreshing
 
     // Member BSSID -> its node's BSSID (the group key for a grouped AP).
     val nodeOf = remember(data) {
@@ -269,14 +209,7 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
                 title = { Text("BSSID map") },
                 navigationIcon = { BackButton(onBack) },
                 actions = {
-                    TextButton(
-                        enabled = !loading,
-                        onClick = {
-                            store.clear()
-                            selected = null
-                            generation++
-                        },
-                    ) { Text("Recompute") }
+                    TextButton(enabled = !busy, onClick = store::recompute) { Text("Recompute") }
                     Box {
                         IconButton(onClick = { menuOpen = true }) {
                             AppIcon(R.drawable.ic_more_vert, contentDescription = "More options")
@@ -285,19 +218,19 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
                             DropdownMenuItem(
                                 text = { Text("Group radios of one AP") },
                                 trailingIcon = { Checkbox(checked = grouping, onCheckedChange = null) },
-                                enabled = !loading,
+                                enabled = !busy,
                                 onClick = {
                                     menuOpen = false
                                     grouping = !grouping
                                     App.instance.prefs.mapGroupAps = grouping
-                                    // Same as Recompute, but the stored layout stays as the warm start.
-                                    selected = null
-                                    generation++
+                                    // The store sees the grouping differ from the snapshot's; the
+                                    // stored layout stays as the warm start.
+                                    store.refresh()
                                 },
                             )
                             DropdownMenuItem(
                                 text = { Text("Rebuild map data") },
-                                enabled = !loading && !rebuilding,
+                                enabled = !busy,
                                 onClick = {
                                     menuOpen = false
                                     confirmRebuild = true
@@ -312,7 +245,7 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
         Column(Modifier.fillMaxSize().padding(inner)) {
             val d = data
             when {
-                d == null && loading -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                d == null && (state.refreshing || !state.failed) -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     CircularProgressIndicator()
                 }
                 d == null -> EmptyState(
@@ -327,7 +260,7 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
                         "A network needs to show up in two scans.",
                 )
                 else -> {
-                    Summary(d, loading || rebuilding)
+                    Summary(d, busy)
                     if (slotEmpty) {
                         Text(
                             "No scan results stored for this slot",
@@ -342,8 +275,9 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
                         locationOf = locationOf,
                         lastScan = lastScanNodes,
                         other = other,
-                        selected = selected,
-                        onSelect = { selected = it },
+                        selected = selectedIndex,
+                        onSelect = { selected = d.graph.nodes[it].bssid },
+                        openedAt = openedAt,
                         modifier = Modifier.fillMaxWidth().weight(1f),
                     )
                 }
@@ -364,20 +298,7 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
             confirmButton = {
                 TextButton(onClick = {
                     confirmRebuild = false
-                    rebuilding = true
-                    screenScope.launch {
-                        try {
-                            val (nodes, pairs) = withContext(Dispatchers.IO) { Aggregates.rebuild(App.instance.db) }
-                            Log.i(TAG, "aggregates: rebuilt $nodes nodes, $pairs pairs")
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Exception) {
-                            Log.e(TAG, "aggregates: rebuild failed", e)
-                        }
-                        rebuilding = false
-                        selected = null
-                        generation++
-                    }
+                    store.rebuild()
                 }) { Text("Rebuild") }
             },
             dismissButton = {
@@ -387,8 +308,8 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
     }
 
     val d = data
-    val node = selected
-    if (d != null && node != null && node < d.graph.nodes.size) {
+    val node = selectedIndex
+    if (d != null && node != null) {
         ModalBottomSheet(onDismissRequest = { selected = null }) {
             val best = d.graph.nodes[node].members.mapNotNull { lastRssi[it] }.maxOrNull()
             NodeSheet(d.graph, node, locations, best, forSlot)
@@ -397,7 +318,7 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
 }
 
 @Composable
-private fun Summary(d: MapData, loading: Boolean) {
+private fun Summary(d: MapSnapshot, refreshing: Boolean) {
     val g = d.graph
     val groups = g.components.count { it.size > 1 }
     val bssids = g.nodes.sumOf { it.members.size }
@@ -416,9 +337,9 @@ private fun Summary(d: MapData, loading: Boolean) {
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
     }
-    // The slot is always reserved so the legend and canvas don't shift while recomputing.
+    // The slot is always reserved so the legend and canvas don't shift while refreshing.
     Box(Modifier.fillMaxWidth().height(4.dp)) {
-        if (loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+        if (refreshing) LinearProgressIndicator(Modifier.fillMaxWidth())
     }
 }
 
@@ -477,12 +398,13 @@ private fun Legend(
  */
 @Composable
 private fun MapCanvas(
-    d: MapData,
+    d: MapSnapshot,
     locationOf: Map<String, Location>,
     lastScan: Set<String>,
     other: Color,
     selected: Int?,
     onSelect: (Int) -> Unit,
+    openedAt: Long,
     modifier: Modifier = Modifier,
 ) {
     val g = d.graph
@@ -499,7 +421,7 @@ private fun MapCanvas(
     // [progress]; repacking for a new canvas shape snaps. Nodes not in [from] fade in.
     val progress = remember { Animatable(1f) }
     var from by remember { mutableStateOf<Map<String, Offset>>(emptyMap()) }
-    var shown by remember { mutableStateOf<Pair<MapData, MapLayout>?>(null) }
+    var shown by remember { mutableStateOf<Pair<MapSnapshot, MapLayout>?>(null) }
 
     LaunchedEffect(l, size) {
         if (size == IntSize.Zero || g.nodes.isEmpty()) return@LaunchedEffect
@@ -551,7 +473,7 @@ private fun MapCanvas(
     }
 
     val maxScans = remember(g) { g.nodes.maxOfOrNull { it.scans } ?: 1 }
-    // Recency alpha per node (see [fade]); fixed per graph, which is rebuilt on every open.
+    // Recency alpha per node (see [fade]); fixed per graph (snapshot).
     val faded = remember(g) {
         val now = System.currentTimeMillis()
         FloatArray(g.nodes.size) { fade(g.nodes[it].lastSeenMs, now) }
@@ -568,13 +490,7 @@ private fun MapCanvas(
             ).thenByDescending { g.nodes[it].scans }.thenBy { it },
         )
     }
-    // Timed (map-perf): Louvain runs on the main thread here.
-    val communities = remember(g) {
-        val start = SystemClock.elapsedRealtime()
-        Communities.detect(g).also {
-            Log.i(TAG, "map: communities ${SystemClock.elapsedRealtime() - start} ms on the main thread · ${it.size} communities")
-        }
-    }
+    val communities = d.communities
     val communityOf = remember(communities) {
         IntArray(g.nodes.size).also { a -> communities.forEachIndexed { ci, c -> c.forEach { a[it] = ci } } }
     }
@@ -597,14 +513,20 @@ private fun MapCanvas(
     val countStyle = MaterialTheme.typography.labelMedium.copy(color = MaterialTheme.colorScheme.onSurfaceVariant)
     val measurer = rememberTextMeasurer()
     val density = LocalDensity.current
-    // Both labels of every node, measured once per graph rather than per frame (on the main thread: timed).
-    val labels = remember(g, measurer, labelStyle) {
-        val start = SystemClock.elapsedRealtime()
-        g.nodes.map { n ->
-            val short = measurer.measure(n.shortLabel, labelStyle)
-            short to if (n.ssid.isEmpty()) short else measurer.measure(n.longLabel(), labelStyle)
-        }.also {
-            Log.i(TAG, "map: labels ${SystemClock.elapsedRealtime() - start} ms on the main thread · ${it.size} nodes")
+    // Each node's short and long label (2i, 2i + 1), measured the first time it is drawn and
+    // kept per graph. Measuring every node up front held ~90 MB for 21 k nodes, too much
+    // for two snapshots during a background refresh. Measuring time is timed (map-perf).
+    val labels = remember(g, measurer, labelStyle) { arrayOfNulls<TextLayoutResult>(2 * g.nodes.size) }
+    val labelStats = remember(labels) { LongArray(2) } // nanoseconds measuring, labels measured
+    fun label(i: Int, long: Boolean): TextLayoutResult {
+        val node = g.nodes[i]
+        val k = if (long && node.ssid.isNotEmpty()) 2 * i + 1 else 2 * i
+        labels[k]?.let { return it }
+        val start = System.nanoTime()
+        return measurer.measure(if (k % 2 == 1) node.longLabel() else node.shortLabel, labelStyle).also {
+            labels[k] = it
+            labelStats[0] += System.nanoTime() - start
+            labelStats[1]++
         }
     }
     // Member count of every community that can collapse.
@@ -707,6 +629,10 @@ private fun MapCanvas(
     }
     // --- end of benchmark tour
 
+    // Timed (map-perf): from the screen opening to its first drawn map.
+    // A plain array: a state write in the draw lambda would invalidate it again.
+    val firstDrawLogged = remember { BooleanArray(2) } // first draw, first frame's labels
+
     Canvas(
         modifier
             .onSizeChanged { size = it }
@@ -768,6 +694,10 @@ private fun MapCanvas(
             },
     ) {
         if (scale == 0f) return@Canvas
+        if (!firstDrawLogged[0]) {
+            firstDrawLogged[0] = true
+            Log.i(TAG, "map: first draw ${SystemClock.elapsedRealtime() - openedAt} ms after opening · ${g.nodes.size} nodes")
+        }
         val tourStart = if (tour.frame >= 0) System.nanoTime() else 0L
         val t = progress.value
         val moving = t < 1f
@@ -935,7 +865,7 @@ private fun MapCanvas(
             if (r < 0f) continue
             val c = at(i)
             occlusion.addCircle(c.x, c.y, r, owner = i)
-            val text = labels[i].let { if (longLabels) it.second else it.first }
+            val text = label(i, longLabels)
             val topLeft = Offset(c.x + r + 3.dp.toPx(), c.y - text.size.height / 2f)
             val left = topLeft.x - pad
             val right = topLeft.x + text.size.width + pad
@@ -954,6 +884,14 @@ private fun MapCanvas(
             drawText(text, topLeft = topLeft, alpha = grow * faded[i])
         }
         if (tourStart != 0L) tour.record(System.nanoTime() - tourStart)
+        if (!firstDrawLogged[1]) {
+            firstDrawLogged[1] = true
+            Log.i(
+                TAG,
+                "map: labels ${labelStats[0] / 1_000_000} ms on the main thread in the first frame · " +
+                    "${labelStats[1]} of ${g.nodes.size} nodes measured",
+            )
+        }
     }
 }
 

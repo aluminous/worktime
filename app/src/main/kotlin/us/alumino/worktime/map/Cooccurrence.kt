@@ -209,24 +209,34 @@ object Cooccurrence {
             }
         }
 
-        // 4. Edges.
-        val edges = edges(nodes, pairs.map { (key, p) -> Triple((key / n).toInt(), (key % n).toInt(), p.count to p.min2) })
+        // 4. Edges, in (a, b) order.
+        val edges = pairs.entries.filter { it.value.count >= MIN_COUNT }.sortedBy { it.key }
+            .map { (key, p) -> edge(nodes, (key / n).toInt(), (key % n).toInt(), p.count, p.min2) }
 
         return CoGraph(nodes, edges, components(nodes.size, edges), scans.size)
     }
 
+    /** [build] on a [PairTable] of [pairs] (tests and benchmarks; the app reads pairs in chunks). */
+    fun build(nodes: List<NodeAgg>, pairs: List<PairAgg>, grouping: Boolean = false, scanCount: Int = 0): CoGraph =
+        build(PairTable.of(nodes, pairs), grouping, scanCount)
+
     /**
-     * The same graph from the long-term aggregates (map.Aggregates): [pairs] need only
-     * hold pairs with count ≥ [MIN_COUNT]; [scanCount] is passed through for the summary.
+     * The same graph from the long-term aggregates (map.Aggregates); [scanCount] is passed
+     * through for the summary.
      *
      * With [grouping], groups come from [ApGroups.find] on the aggregates and their
      * totals are approximated from the members' (a scan's per-AP stats are no longer at
      * hand): a group's scans is its members' maximum, a pair of nodes' count the maximum
      * over member pairs and its bound the minimum of their 2nd smallest bounds (never
      * below the bound of the collapsed scans, so it stays a valid upper bound).
+     *
+     * The pairs are merged per node pair without boxing: bucketed by their lower node
+     * (counting sort), each bucket sorted by the upper node, equal neighbours merged. That
+     * also yields the edges in (a, b) order.
      */
-    fun build(nodes: List<NodeAgg>, pairs: List<PairAgg>, grouping: Boolean = false, scanCount: Int = 0): CoGraph {
-        val groups = if (grouping) ApGroups.find(nodes, pairs) else null
+    fun build(pairs: PairTable, grouping: Boolean = false, scanCount: Int = 0): CoGraph {
+        val nodes = pairs.nodes
+        val groups = if (grouping) ApGroups.find(nodes, pairs.sameBlock) else null
         val byKey = nodes.filter { it.scans > 0 }.groupBy { groups?.key(it.bssid) ?: it.bssid }
         val graphNodes = byKey.entries
             .map { (key, ms) ->
@@ -259,41 +269,59 @@ object Cooccurrence {
         val index = HashMap<String, Int>(graphNodes.size * 2).apply {
             graphNodes.forEachIndexed { i, nd -> put(nd.bssid, i) }
         }
-        val n = graphNodes.size.toLong()
-        // a * N + b -> (count, bound), merged over member pairs.
-        val merged = HashMap<Long, Pair<Int, Double>>()
-        for (p in pairs) {
-            if (p.count < MIN_COUNT) continue
-            val i = index[groups?.key(p.a) ?: p.a] ?: continue
-            val j = index[groups?.key(p.b) ?: p.b] ?: continue
-            if (i == j) continue
-            val key = min(i, j) * n + maxOf(i, j)
-            merged[key] = merged[key]?.let { (c, b) -> maxOf(c, p.count) to min(b, p.bound2) } ?: (p.count to p.bound2)
+        // Aggregate node -> graph node (its group's), or -1 if the node is not on the map.
+        val toGraph = IntArray(nodes.size) { index[groups?.key(nodes[it].bssid) ?: nodes[it].bssid] ?: -1 }
+        val n = graphNodes.size
+
+        // Bucket k of [start] holds the pairs whose lower graph node is k, as (upper << 32 | pair).
+        val start = IntArray(n + 1)
+        for (k in 0 until pairs.size) {
+            val i = toGraph[pairs.a(k)]
+            val j = toGraph[pairs.b(k)]
+            if (i >= 0 && j >= 0 && i != j) start[min(i, j) + 1]++
         }
-        val edges = edges(graphNodes, merged.map { (key, v) -> Triple((key / n).toInt(), (key % n).toInt(), v) })
+        for (i in 0 until n) start[i + 1] += start[i]
+        val slots = LongArray(start[n])
+        val next = start.copyOf()
+        for (k in 0 until pairs.size) {
+            val i = toGraph[pairs.a(k)]
+            val j = toGraph[pairs.b(k)]
+            if (i >= 0 && j >= 0 && i != j) slots[next[min(i, j)]++] = (maxOf(i, j).toLong() shl 32) or k.toLong()
+        }
+        val edges = ArrayList<Edge>(slots.size)
+        for (i in 0 until n) {
+            slots.sort(start[i], start[i + 1])
+            var s = start[i]
+            while (s < start[i + 1]) {
+                val j = (slots[s] ushr 32).toInt()
+                var count = 0
+                var bound = Double.POSITIVE_INFINITY
+                while (s < start[i + 1] && (slots[s] ushr 32).toInt() == j) {
+                    val k = slots[s].toInt()
+                    count = maxOf(count, pairs.count(k))
+                    bound = min(bound, pairs.bound2(k))
+                    s++
+                }
+                if (count >= MIN_COUNT) edges += edge(graphNodes, i, j, count, bound)
+            }
+        }
         return CoGraph(graphNodes, edges, components(graphNodes.size, edges), scanCount)
     }
 
-    /** Edges from (a, b, (count, 2nd smallest bound)) with a < b, sorted. */
-    private fun edges(nodes: List<Node>, pairs: List<Triple<Int, Int, Pair<Int, Double>>>): List<Edge> =
-        pairs.asSequence()
-            .filter { it.third.first >= MIN_COUNT }
-            .map { (a, b, p) ->
-                val (count, bound2) = p
-                val jaccard = count.toDouble() / (nodes[a].scans + nodes[b].scans - count)
-                Edge(
-                    a = a,
-                    b = b,
-                    count = count,
-                    jaccard = jaccard,
-                    // The bound is an upper bound by construction; a pair that is (almost)
-                    // always heard together is likely much closer than it, so tighten it.
-                    distance = bound2 * (1 - 0.5 * jaccard),
-                    weight = jaccard * min(1.0, count.toDouble() / CONFIDENT_COUNT),
-                )
-            }
-            .sortedWith(compareBy({ it.a }, { it.b }))
-            .toList()
+    /** The edge between nodes [a] < [b] seen together in [count] scans with 2nd smallest bound [bound2]. */
+    private fun edge(nodes: List<Node>, a: Int, b: Int, count: Int, bound2: Double): Edge {
+        val jaccard = count.toDouble() / (nodes[a].scans + nodes[b].scans - count)
+        return Edge(
+            a = a,
+            b = b,
+            count = count,
+            jaccard = jaccard,
+            // The bound is an upper bound by construction; a pair that is (almost)
+            // always heard together is likely much closer than it, so tighten it.
+            distance = bound2 * (1 - 0.5 * jaccard),
+            weight = jaccard * min(1.0, count.toDouble() / CONFIDENT_COUNT),
+        )
+    }
 
     /** Union–find over [edges]; largest component first, ties by smallest node index. */
     private fun components(size: Int, edges: List<Edge>): List<List<Int>> {
