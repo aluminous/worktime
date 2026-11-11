@@ -1,6 +1,7 @@
 # BSSID map performance
 
-All numbers here are on **simulated data** (`SyntheticWorld`), not Austin's real database.
+Numbers here are on **simulated data** (`SyntheticWorld`) except the "Real data" section, which
+uses a copy of Austin's real database.
 Plan: `~/.claude/plans/worktime-map-perf.md`.
 
 ## Method
@@ -356,6 +357,57 @@ anti-aliasing (0.04–0.1 % of the canvas differs at fit, sweep and with the she
 differences: at mid and deep zoom the densest place draws 8 000 of its 9 000–36 000 edges in view, so
 it looks somewhat lighter (1.2–1.6 % of the canvas differs); the canvas now clips to its bounds
 (before, edges and nodes near the top were drawn over the summary and the legend).
+
+## Real data (owner's database, 2026-11-11)
+
+Not simulated: a copy of the owner's real database from 2026-11-11 (three weeks of scans) loaded
+into the emulator's app. Same machine and AVD, `-gpu host`, fast build of c774826. One run.
+
+| | real data |
+|---|---|
+| aggregates | 5 553 nodes (2 970 seen in one scan only, 975 in two), 228 583 pairs (68 229 with count ≥ 2) |
+| map graph, grouping on | 2 275 nodes (2 582 BSSIDs before grouping), 38 042 edges, 72 components, 132 communities |
+| first open in a process: refresh total | 224 ms |
+| — query / load / graph / solve / align / pack / communities / scene / save | 71 / 3 / 14 / 120 / 0 / 0 / 4 / 8 / 0 |
+| first open: first draw after opening; labels | 250 ms; 1 ms |
+| reopen | up to date, first draw 17 ms |
+| scan lands with the map open: background refresh | 153 ms |
+| — query / load / graph / solve / communities / scene / save | 80 / 2 / 9 / 49 / 3 / 6 / 1 |
+| tour: wall time for 630 frames | 10.5 s |
+| tour: draw lambda p50 / p90 / p99 / max | 0.5 / 0.7 / 1.4 / 8.7 ms |
+| tour: lines drawn p50 / max | 7 984 / 8 348 |
+| gfxinfo frames, janky; p50 / p90 / p95 / p99 | 631, 4 (0.63 %); 19 / 24 / 25 / 28 ms |
+| Java heap PSS after the first open | 31 MB |
+
+- The simulated `real` world (5 034 nodes, 183 131 edges grouped) is about 2× the nodes and 3–5×
+  the edges of the real map: the simulated numbers above are conservative.
+- The 8 000-line budget (`EdgeLod.EDGE_BUDGET`) is binding in every phase of the tour, including
+  fit and the deepest view.
+- Not yet measured: anything on the phone itself.
+
+### Repeating with a newer copy
+
+Keep copies outside the repo (e.g. `~/dev/worktime-data/<date>/`), and always name the device
+(`adb -s …` or `ANDROID_SERIAL`): a phone and the emulator are usually both attached.
+
+1. From the phone, with the `debug` build installed there (`run-as` needs a debuggable app), pull
+   `databases/worktime.db*` (the db and its `-wal` / `-shm`) and `shared_prefs/bssid_map.xml`, e.g.
+   `adb -s <phone> exec-out run-as us.alumino.worktime.debug cat databases/worktime.db > …/worktime.db`.
+2. On the emulator (`-s emulator-5554`): install the `debug` build, `am force-stop` the app, push
+   the files to `/data/local/tmp`, then copy them into the app with
+   `run-as us.alumino.worktime.debug cp /data/local/tmp/<file> databases/` (and `shared_prefs/`).
+3. Install `fast` over it (`adb -s emulator-5554 install -r app/build/outputs/apk/fast/app-fast.apk`;
+   same app id and key, data kept), then `cmd package compile -m speed -f us.alumino.worktime.debug`.
+4. `ANDROID_SERIAL=emulator-5554 scripts/map-bench.sh` with **no preset**: a preset would seed
+   `SyntheticWorld` over the real data.
+
+### Decisions
+
+- **Integer node ids in `bssid_pair`** (instead of two BSSID strings per row) were considered and
+  not done: on real data the query is 71–80 ms of a 150–225 ms refresh that runs in the background,
+  which does not justify a schema migration. The pair table's growth is addressed instead by pruning
+  once-seen pairs (`Aggregates.PAIR_ONCE_TTL_DAYS`, 30 days; at most daily): 70 % of the real pairs
+  have count 1 and arrive at ≈ 35–66 k a week.
 
 ## How rendering works (WP4)
 

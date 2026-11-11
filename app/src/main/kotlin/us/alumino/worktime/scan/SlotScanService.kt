@@ -187,19 +187,32 @@ class SlotScanService : Service() {
             )
         }
         val db = App.instance.db
+        val prefs = App.instance.prefs
         // The map's long-term aggregates move with the sightings, in the same transaction.
         val (nodeAggs, pairAggs) = Aggregates.scan(scannedAt, sightings)
+        // Pruning scans whole tables, so at most once a day (with the first scan after that).
+        val pruneDue = Aggregates.pruneDue(prefs.aggregatesPrunedAtMs, scannedAt)
         var aggMs = 0L
-        val pruned = db.withTransaction {
+        var pruneMs = 0L
+        var prunedNodes = 0
+        var prunedPairs = 0
+        db.withTransaction {
             db.scanEventDao().insertWithMatches(event, rows, sightings)
             db.sightingDao().pruneBefore(Sightings.windowStartMs())
             val start = SystemClock.elapsedRealtime()
             db.aggregateDao().record(nodeAggs, pairAggs)
-            db.aggregateDao().pruneBefore(Aggregates.ttlStartMs()).also {
-                aggMs = SystemClock.elapsedRealtime() - start
+            aggMs = SystemClock.elapsedRealtime() - start
+            if (pruneDue) {
+                prunedNodes = db.aggregateDao().pruneBefore(Aggregates.ttlStartMs(scannedAt))
+                prunedPairs = db.aggregateDao().prunePairsSeenOnce(Aggregates.pairOnceTtlStartMs(scannedAt))
+                pruneMs = SystemClock.elapsedRealtime() - start - aggMs
             }
         }
-        Log.i(TAG, "aggregates: ${nodeAggs.size} nodes, ${pairAggs.size} pairs, pruned $pruned in $aggMs ms")
+        if (pruneDue) prefs.aggregatesPrunedAtMs = scannedAt
+        Log.i(TAG, "aggregates: ${nodeAggs.size} nodes, ${pairAggs.size} pairs in $aggMs ms")
+        if (prunedNodes > 0 || prunedPairs > 0) {
+            Log.i(TAG, "aggregates: pruned $prunedNodes nodes, $prunedPairs once-seen pairs in $pruneMs ms")
+        }
         Log.i(
             TAG,
             "scan slot=${Instant.ofEpochMilli(slotStartMs)} off=$offsetMin source=$source " +

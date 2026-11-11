@@ -105,7 +105,7 @@ Full checklist: "Verification" section of the plan. Quick pointers:
   `EDGE_BUDGET`, batching), `Bubbles` (collapse / expand), `FrameGeometry` (positions during a
   layout move, community circles). Draw code must not allocate, look anything up by BSSID or write
   state; MapBenchmark times the per-frame part. How it works and how to tune: `docs/map-perf.md`.
-- The map reads the long-term aggregates `bssid_node` / `bssid_pair` (`map/Aggregates`, upserted per scan in the sightings' transaction, nodes pruned after 365 days); `Aggregates.rebuild` recreates them from raw sightings (startup backfill, map ⋮ "Rebuild map data"); `--ei bench 50` on `DebugTriggerReceiver` times a 1 225-pair update.
+- The map reads the long-term aggregates `bssid_node` / `bssid_pair` (`map/Aggregates`, upserted per scan in the sightings' transaction; at most once a day, in that transaction, nodes not seen for 365 days and pairs seen only once and not for 30 days are pruned, `Prefs.aggregatesPrunedAtMs`); `Aggregates.rebuild` recreates them from raw sightings (startup backfill, map ⋮ "Rebuild map data"); `--ei bench 50` on `DebugTriggerReceiver` times a 1 225-pair update.
 - Settings' "Stored data" counts come from `DataStatsDao` (read-only aggregate `Flow`s; no entities).
 - Locations are shown as `LocationChip` / `LocationDot` (colour + icon from
   `ui/LocationStyle`). Location icons are monotone Unicode symbols, never

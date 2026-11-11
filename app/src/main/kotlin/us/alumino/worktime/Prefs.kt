@@ -55,6 +55,11 @@ class Prefs(context: Context) {
         get() = sp.getBoolean(KEY_AGGREGATES_SEEDED, false)
         set(value) = sp.edit().putBoolean(KEY_AGGREGATES_SEEDED, value).apply()
 
+    /** When the map aggregates were last pruned (0 = never); see [us.alumino.worktime.map.Aggregates.pruneDue]. */
+    var aggregatesPrunedAtMs: Long
+        get() = sp.getLong(KEY_AGGREGATES_PRUNED_AT, 0L)
+        set(value) = sp.edit().putLong(KEY_AGGREGATES_PRUNED_AT, value).apply()
+
     /** v1 designated BSSIDs (lowercase); only read by the v2 seeding. */
     fun legacyBssids(): Set<String> =
         sp.getStringSet(KEY_LEGACY_BSSIDS, null)
@@ -108,6 +113,7 @@ class Prefs(context: Context) {
         const val KEY_TARGET_COUNT = "target_count"
         const val KEY_LOCATIONS_SEEDED = "locations_seeded"
         const val KEY_AGGREGATES_SEEDED = "aggregates_seeded"
+        const val KEY_AGGREGATES_PRUNED_AT = "aggregates_pruned_at_ms"
         const val KEY_SCAN_HOURS = "scan_hours"
         const val KEY_SCAN_PATTERN = "scan_pattern"
         const val KEY_MAP_GROUP_APS = "map_group_aps"

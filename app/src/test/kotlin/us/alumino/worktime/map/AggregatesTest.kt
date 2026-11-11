@@ -147,4 +147,45 @@ class AggregatesTest {
         val g = Cooccurrence.build(nodes, pairs, grouping = true)
         assertEquals(Cooccurrence.build(rows, grouping = true).nodes.map { it.bssid to it.members }, g.nodes.map { it.bssid to it.members })
     }
+
+    @Test
+    fun pruneRunsAtMostDaily() {
+        val day = Aggregates.PRUNE_INTERVAL_MS
+        assertTrue(Aggregates.pruneDue(0, 1_800_000_000_000)) // never pruned
+        assertTrue(!Aggregates.pruneDue(1_000 * day, 1_000 * day))
+        assertTrue(!Aggregates.pruneDue(1_000 * day, 1_001 * day - 1))
+        assertTrue(Aggregates.pruneDue(1_000 * day, 1_001 * day))
+        assertTrue(Aggregates.pruneDue(1_000 * day, 999 * day)) // clock went back
+    }
+
+    @Test
+    fun onlyOldPairsSeenOnceArePruned() {
+        val cutoff = 10_000L
+        fun p(count: Int, lastSeenMs: Long) = us.alumino.worktime.data.PairAgg("a", "b", count, 1.0, 2.0, 0, 0.0, lastSeenMs)
+        assertTrue(!Aggregates.keepPair(p(1, cutoff - 1), cutoff))
+        assertTrue(Aggregates.keepPair(p(1, cutoff), cutoff))
+        assertTrue(Aggregates.keepPair(p(2, 0), cutoff))
+        assertTrue(Aggregates.keepPair(p(Cooccurrence.MIN_COUNT, 0), cutoff))
+        assertEquals(30, Aggregates.PAIR_ONCE_TTL_DAYS)
+    }
+
+    @Test
+    fun pruningARebuildRemovesNothing() {
+        // Rebuild input: sightings still in the raw window at "now". Every pair it produces
+        // (once-seen ones included) survives the once-seen prune at the same moment.
+        val now = 100L * 86_400_000L
+        val windowStart = us.alumino.worktime.data.Sightings.windowStartMs(now)
+        assertEquals(windowStart, Aggregates.pairOnceTtlStartMs(now))
+        val rnd = Random(7)
+        val rows = ArrayList<SightingRow>()
+        for (id in 1L..200L) {
+            val at = rnd.nextLong(windowStart, now + 1)
+            for (b in (0 until 30).shuffled(rnd).take(rnd.nextInt(2, 8))) {
+                rows += SightingRow(id, 0, at, "scan", "b%02d".format(b), "", rnd.nextInt(-90, -35), 0, 0, 0)
+            }
+        }
+        val (_, pairs) = Aggregates.fromRows(rows.sortedBy { it.eventId })
+        assertTrue(pairs.any { it.count == 1 })
+        assertTrue(pairs.all { Aggregates.keepPair(it, Aggregates.pairOnceTtlStartMs(now)) })
+    }
 }

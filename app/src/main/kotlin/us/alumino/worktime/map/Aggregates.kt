@@ -6,6 +6,7 @@ import us.alumino.worktime.data.NodeAgg
 import us.alumino.worktime.data.PairAgg
 import us.alumino.worktime.data.Sighting
 import us.alumino.worktime.data.SightingRow
+import us.alumino.worktime.data.Sightings
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -17,15 +18,54 @@ import kotlin.math.min
  * from raw sightings.
  *
  * Sizing: rows are bounded by distinct APs (≈ 100 B each) and distinct pairs of APs
- * ever heard together (≈ 60 B each), not by time. 300 APs give at most
- * 300 · 299 / 2 ≈ 45 k pairs ≈ 3 MB in the worst case; in practice only APs of one
- * place are co-seen, so it is far less. Nodes not heard for [NODE_TTL_DAYS] go, with
- * their pairs.
+ * heard together (≈ 130 B each with the primary-key index), not by time. Measured on
+ * the owner's database after three weeks (2026-11-11): 5 553 nodes and 228 583 pairs,
+ * 29 MB of the 34 MB database; 160 354 pairs (70 %) had count 1, and only pairs with
+ * count ≥ [Cooccurrence.MIN_COUNT] become edges. Count-1 pairs arrive at ≈ 35–66 k a week
+ * (mostly one-off places and streets, whose APs are all co-seen once), so kept forever
+ * they would reach millions of rows in a year. Hence two prunes ([pruneDue], run with a
+ * scan at most once per [PRUNE_INTERVAL_MS]): nodes not heard for [NODE_TTL_DAYS] go
+ * with their pairs, and pairs seen once go after [PAIR_ONCE_TTL_DAYS]. What stays is
+ * ≈ one month of once-seen pairs (≈ 150–250 k rows at the measured rate) plus the
+ * repeated pairs (68 k after three weeks), which grow only with places visited again.
  */
 object Aggregates {
     const val NODE_TTL_DAYS = 365
 
+    /**
+     * Pairs with count 1 not seen again for this long are deleted. Equal to the raw
+     * sightings window on purpose: [rebuild] recreates the tables from those sightings,
+     * so it can only know once-seen pairs from that window anyway; with the same TTL,
+     * pruning and rebuilding agree (a rebuild never has a count-1 pair a prune would
+     * delete, see [keepPair]). A pair seen once and not again for a month says nothing
+     * the map uses (it is never an edge). The cost: two sightings of a pair more than
+     * this far apart stay at count 1, as they would after a rebuild.
+     */
+    const val PAIR_ONCE_TTL_DAYS = Sightings.WINDOW_DAYS
+
+    /**
+     * Both prunes scan a whole table (bssid_pair: hundreds of thousands of rows), so they
+     * run with a scan at most this often, not with every scan (≈ 90 a day).
+     */
+    const val PRUNE_INTERVAL_MS = 86_400_000L
+
     fun ttlStartMs(nowMs: Long = System.currentTimeMillis()) = nowMs - NODE_TTL_DAYS * 86_400_000L
+
+    fun pairOnceTtlStartMs(nowMs: Long = System.currentTimeMillis()) = nowMs - PAIR_ONCE_TTL_DAYS * 86_400_000L
+
+    /**
+     * Whether a scan at [nowMs] should prune, the last prune having run at [lastPruneMs]
+     * (0 = never). Also when the clock went back past the last prune, so a wrong clock
+     * cannot postpone it indefinitely.
+     */
+    fun pruneDue(lastPruneMs: Long, nowMs: Long): Boolean =
+        nowMs - lastPruneMs >= PRUNE_INTERVAL_MS || nowMs < lastPruneMs
+
+    /**
+     * Whether [p] survives AggregateDao.prunePairsSeenOnce([cutoffMs]); the pure mirror of
+     * its `count = 1 AND lastSeenMs < :cutoffMs` delete.
+     */
+    fun keepPair(p: PairAgg, cutoffMs: Long): Boolean = p.count != 1 || p.lastSeenMs >= cutoffMs
 
     /** The filters [Cooccurrence] applies: no stale cached results, one sighting per BSSID (the strongest). */
     fun usable(sightings: List<Sighting>): List<Sighting> =

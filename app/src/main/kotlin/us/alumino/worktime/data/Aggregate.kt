@@ -37,6 +37,8 @@ data class NodeAgg(
  * seen so far ([bound2] is +∞ while [count] is 1). [sameBandCount] / [deltaSumDb]
  * sum |rssi_a − rssi_b| over the shared scans where both were on the same band
  * (unknown counts as the same), for [us.alumino.worktime.map.ApGroups].
+ * Pairs with [count] 1 are deleted once [lastSeenMs] is older than
+ * [us.alumino.worktime.map.Aggregates.PAIR_ONCE_TTL_DAYS]; all pairs of a pruned node go with it.
  */
 @Entity(tableName = "bssid_pair", primaryKeys = ["a", "b"])
 data class PairAgg(

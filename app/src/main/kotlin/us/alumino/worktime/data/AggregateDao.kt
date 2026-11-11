@@ -80,7 +80,7 @@ interface AggregateDao {
     /** Deletes nodes not seen since [cutoffMs] and their pairs; returns how many nodes went. */
     @Transaction
     suspend fun pruneBefore(cutoffMs: Long): Int {
-        // A full scan of a few hundred rows; the pair delete only runs when something expired.
+        // A full scan of bssid_node (thousands of rows); the pair delete only runs when something expired.
         val stale = staleNodes(cutoffMs)
         // Chunked to stay under SQLite's bound-variable limit.
         for (chunk in stale.chunked(400)) {
@@ -89,6 +89,16 @@ interface AggregateDao {
         }
         return stale.size
     }
+
+    /**
+     * Deletes pairs seen in one scan only and not since [cutoffMs]
+     * ([us.alumino.worktime.map.Aggregates.PAIR_ONCE_TTL_DAYS]); returns how many went.
+     * A full scan of bssid_pair, so it runs at most daily
+     * ([us.alumino.worktime.map.Aggregates.pruneDue]). The node version does not change:
+     * count-1 pairs are never edges, so the map's snapshot stays valid.
+     */
+    @Query("DELETE FROM bssid_pair WHERE count = 1 AND lastSeenMs < :cutoffMs")
+    suspend fun prunePairsSeenOnce(cutoffMs: Long): Int
 
     @Query("SELECT * FROM bssid_node")
     suspend fun nodes(): List<NodeAgg>
