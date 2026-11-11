@@ -15,7 +15,7 @@ import us.alumino.worktime.data.Sighting
 import us.alumino.worktime.map.Aggregates
 import us.alumino.worktime.map.LayoutStore
 import us.alumino.worktime.scan.SlotScanService
-import us.alumino.worktime.ui.MapTour
+import us.alumino.worktime.ui.map.MapTour
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId

@@ -11,13 +11,15 @@ import us.alumino.worktime.data.MapVersion
  * screen packs them to its canvas shape. [reference] is the same packed at aspect 1:
  * what [LayoutStore] keeps and what the next refresh aligns to. [sinceMs] is the earliest
  * first sighting in the aggregates (the map's horizon). [version] and [grouping] are what
- * it was built from, for [MapStore]'s staleness check.
+ * it was built from, for [MapStore]'s staleness check. [scene] is what drawing needs in flat
+ * arrays ([MapScene]).
  */
 class MapSnapshot(
     val graph: CoGraph,
     val solved: SolvedLayout,
     val reference: MapLayout,
     val communities: List<List<Int>>,
+    val scene: MapScene,
     val sinceMs: Long?,
     val version: MapVersion,
     val grouping: Boolean,
@@ -26,8 +28,16 @@ class MapSnapshot(
         graph.nodes.forEachIndexed { i, n -> put(n.bssid, i) }
     }
 
+    /** Member BSSID (each member of a group too) -> its node. */
+    private val memberIndex = HashMap<String, Int>(graph.nodes.size * 2).apply {
+        graph.nodes.forEachIndexed { i, n -> n.members.forEach { put(it, i) } }
+    }
+
     /** Index of the node whose [Node.bssid] (or group key) is [bssid], if it is on the map. */
     fun indexOf(bssid: String): Int? = index[bssid]
+
+    /** Index of the node that [bssid] is (or is a member of), if it is on the map. */
+    fun nodeOf(bssid: String): Int? = memberIndex[bssid]
 
     /** [reference] positions by BSSID: what [Layout.align] fits the next solve to. */
     fun positions(): Map<String, Pair<Float, Float>> =
@@ -47,7 +57,8 @@ object MapPipeline {
      * [stored] are the warm-start positions ([LayoutStore]; empty for a cold layout from
      * MDS). Each component is then turned to match [previous] (the snapshot on screen), or
      * [stored] without one, so a recompute does not come out rotated or mirrored.
-     * Laps [timer] once per stage: graph, solve, align, pack, communities.
+     * [nowMs] is the time the recency fading is computed for. Laps [timer] once per stage:
+     * graph, solve, align, pack, communities, scene.
      */
     fun run(
         input: MapInput,
@@ -55,6 +66,7 @@ object MapPipeline {
         stored: Map<String, Point>,
         previous: MapSnapshot?,
         timer: StageTimer = StageTimer(),
+        nowMs: Long = System.currentTimeMillis(),
     ): MapSnapshot {
         val sinceMs = input.sinceMs
         val version = input.version
@@ -71,6 +83,8 @@ object MapPipeline {
         timer.lap("pack")
         val communities = Communities.detect(graph)
         timer.lap("communities")
-        return MapSnapshot(graph, aligned, reference, communities, sinceMs, version, grouping)
+        val scene = MapScene.build(graph, communities, nowMs)
+        timer.lap("scene")
+        return MapSnapshot(graph, aligned, reference, communities, scene, sinceMs, version, grouping)
     }
 }

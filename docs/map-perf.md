@@ -76,7 +76,10 @@ From WP3 on (`MapStore`):
 - `map: labels … ms on the main thread in the first frame · K of N nodes measured` — labels are now
   measured when first drawn and cached per node, so this is only the first frame's share.
 
-Then it resets `dumpsys gfxinfo`, runs the camera tour (`--ez tour true`, `ui/MapTour`: fit 60
+From WP4 on, the refresh line has a `scene` stage (`MapScene.build`, after communities) and the tour
+lines end with `lines p50 … / max …`, the edge lines drawn per frame.
+
+Then it resets `dumpsys gfxinfo`, runs the camera tour (`--ez tour true`, `ui/map/MapTour` along `map/TourPath`: fit 60
 frames → zoom to the community with most internal edges 90 → orbit 120 → 3× deeper 60 → orbit 120
 → back to fit 60 → sweep at 2× fit 120; indexed by frame, so every run draws the same 630 views),
 reads gfxinfo, goes back and reopens the map (baseline: warm start from the stored layout; WP3: the
@@ -267,3 +270,128 @@ test scan landing with a node's sheet open shows the progress bar and greys "Rec
 refresh while the sheet stays open on the same node; "Recompute" and the grouping toggle show the
 progress bar, then move to the new layout with the existing animation.
 
+
+## After WP4 (rendering)
+
+Same machine and AVD, `-gpu host`. Code: WP4 working tree on ef203ea. Structure and tuning: "How
+rendering works" below.
+
+### JVM: scene build and per frame (median of 5, ms)
+
+`scene build` is the new pipeline stage (levels, groups, bundles; on the snapshot's thread). The
+per-frame rows are the pure part of a frame (`Bubbles.update` + `EdgeLod.Planner.plan`, not the
+node and label passes or the draw calls) along the tour on the emulator's canvas size; "in view" is
+the lines in view before the budget, "drawn" after it.
+
+| | `real` | `year` |
+|---|---:|---:|
+| scene build / of which edge levels | 38 / 27 ms (15 MB) | 130 / 100 ms (53 MB) |
+| pipeline cold / warm (now including the scene) | 180 / 79 ms | 514 / 274 ms |
+| heap kept by a snapshot (WP3: 10.3 / 44.4 MB) | 13.7 MB | 63.3 MB |
+| per frame p50 / p90 / p99 / max | 0.14 / 0.24 / 0.38 / 0.47 ms | 0.22 / 0.29 / 0.48 / 0.79 ms |
+| allocated per frame | 0.1 B | 0.1 B |
+
+| phase | `real` ms p50 (max) | in view p50 (max) | drawn p50 (max) | `year` ms p50 (max) | in view p50 (max) | drawn p50 (max) |
+|---|---:|---:|---:|---:|---:|---:|
+| fit | 0.06 (0.07) | 25 191 | 8 085 | 0.00 (0.00) | 237 | 237 |
+| zoom | 0.21 (0.43) | 36 019 (60 997) | 8 085 (8 528) | 0.12 (0.39) | 8 243 (45 340) | 6 854 (8 254) |
+| orbit | 0.20 (0.26) | 24 067 (32 588) | 8 132 (8 338) | 0.28 (0.30) | 45 224 (45 512) | 8 198 (8 302) |
+| deeper | 0.13 (0.17) | 13 216 (20 310) | 8 039 (8 210) | 0.27 (0.29) | 44 777 (45 340) | 8 184 (8 249) |
+| orbit-deep | 0.13 (0.16) | 9 191 (10 494) | 8 013 (8 066) | 0.27 (0.30) | 42 652 (43 925) | 8 170 (8 248) |
+| back | 0.15 (0.47) | 10 416 (183 128) | 8 020 (9 747) | 0.13 (0.79) | 7 391 (688 743) | 7 391 (19 243) |
+| sweep | 0.15 (0.27) | 17 577 (43 803) | 8 031 (8 441) | 0.00 (0.50) | 132 (216 787) | 132 (10 901) |
+
+The `back` maxima are the frames where the camera zooms out faster than the communities collapse:
+everything is in view and mid-transition, so every edge is a candidate and is culled one by one
+(0.8 ms for 689 k edges), and the drawn count overshoots by the visible part of level 0 (the
+cutoff's documented one-level overshoot).
+
+### Emulator
+
+| | `real`, debug before | `real`, debug after | `real`, fast before | `real`, fast after | `year`, fast before | `year`, fast after |
+|---|---|---|---|---|---|---|
+| tour: draw lambda p50 / p90 / p99 / max | 209 / 270 / 425 / 806 ms | 1.6 / 2.4 / 5.9 / 11.7 ms | 37.5 / 49.9 / 236 / 573 ms | 0.8 / 1.6 / 2.7 / 3.2 ms (run 2: 0.7 / 1.1 / 2.0 / 3.3) | 176 / 186 / 4 725 / 7 663 ms | 1.0 / 1.3 / 5.5 / 29.4 ms |
+| tour: wall time for 630 frames | 117 s | 10.6 s | 27.5 s | 10.5 s | 170 s | 10.6 s |
+| tour: lines drawn p50 / max | all edges | 8 042 / 9 697 | all edges | 8 042 / 9 697 | all edges | 8 034 / 16 101 |
+| gfxinfo janky; p50 / p90 / p95 / p99 | 99 %; 400 / 550 / 550 / 800 ms | 0.6 %; 25 / 28 / 29 / 32 ms | 70.5 %; 101 / 133 / 200 / 550 ms | 0.6 %; 25 / 29 / 31 / 34 ms (run 2: 1.9 %; 21 / 32 / 42 / 46) | 70 %; 400 / 400 / 1 000 / 4 950 ms | 1.1 %; 18 / 25 / 26 / 36 ms |
+| refresh: `scene` stage, first open / background | — | 123 / 64 ms | — | 51 / 29 ms (run 2: 38 / 31) | — | 115 / 113 ms |
+| first open: refresh total; first draw | 2 635; 2 764 ms | 2 708; 2 806 ms | 385; 416 ms | 616; 649 ms (run 2: 447; 483) | 1 506; 1 542 ms | 1 445; 1 483 ms |
+| background refresh total | 499 ms | 551 ms | 249 ms | 267 ms (run 2: 248) | 959 ms | 1 005 ms |
+| Java heap allocated after first open / after background refresh | 18.5 / 29.8 MB | 21.1 / 21.2 MB | 17.5 / 29.3 MB | 20.0 / 20.1 MB | 51.8 / 95.8 MB | 62.7 / 62.9 MB |
+
+"Before" `real` fast is a re-run of ef203ea in this session; the other "before" columns are WP3's.
+The first-open times vary by ±30 % between runs on the emulator (the solve dominates them; WP4 did
+not change it). The `real` draw lambda by phase, fast build, p50 (p90) ms, before → after: fit 6.7 (7.6)
+→ 0.7 (0.9); zoom 42.7 (127) → 1.4 (2.3); orbit 37.0 (37.9) → 1.3 (1.7); deeper 45.3 (173) → 1.1 (1.5);
+orbit-deep 46.6 (47.7) → 0.7 (0.9); back 45.3 (50.1) → 0.7 (2.0); sweep 17.0 (18.2) → 0.7 (0.8).
+`year`, after: fit 0.7 (0.8), zoom 0.9 (1.3), orbit 1.1 (1.2), deeper 1.0 (1.1), orbit-deep 1.1 (1.3),
+back 1.0 (5.5), sweep 0.6 (1.1).
+
+### Draw time against lines
+
+`real`, fast build, the same tour with `EDGE_BUDGET` changed (no budget = every edge in view):
+
+| budget | lines p50 / max | draw lambda p50 / p90 / max | gfxinfo janky; p50 / p90 / p99 |
+|---:|---:|---:|---|
+| 1 000 | 1 075 / 3 526 | 0.6 / 1.1 / 3.2 ms | 0.3 %; 17 / 19 / 22 ms |
+| 2 000 | 2 072 / 3 934 | 0.6 / 1.1 / 3.1 ms | 0.5 %; 20 / 23 / 26 ms |
+| 4 000 | 4 057 / 6 165 | 0.7 / 1.1 / 3.2 ms | 0.6 %; 18 / 23 / 26 ms |
+| **8 000** | 8 042 / 9 697 | 0.7–0.8 / 1.1–1.6 / 3.3 ms | 0.6–1.9 %; 21–25 / 29–32 / 34–46 ms |
+| 16 000 | 13 997 / 18 170 | 0.8 / 1.3 / 3.7 ms | 3.8 %; 28 / 40 / 53 ms |
+| 32 000 | 15 459 / 33 627 | 1.0 / 1.8 / 6.9 ms | 14 %; 34 / 53 / 65 ms |
+| none | 14 995 / 124 965 | 0.9 / 2.2 / 20.8 ms | 19 %; 30 / 65 / 105 ms |
+
+Recording the lines (the draw lambda) is cheap at any count (batched `drawLines`: ~0.15 ms per
+10 000 lines); the cost is on the render thread and GPU, roughly +0.5 ms of frame time per 1 000
+lines on this emulator (gfxinfo p50 17 → 34 ms from 1 000 to 32 000). 8 000 keeps the tour at
+1–2 % janky frames. The phone's GPU should take more: raise the budget there if `map: tour` and
+gfxinfo allow it (at 16 000, the tour's deepest `real` views would be drawn whole).
+
+### Visual comparison
+
+Screenshots of the seeded `real` world, before (ef203ea) and after, at the same tour frames (fit,
+the bubble-tap view of the densest community, 3× deeper, the sweep at 2× fit) and with a node's sheet
+open: labels, nodes, bubbles, rings, location dots and the sheet are pixel-identical apart from
+anti-aliasing (0.04–0.1 % of the canvas differs at fit, sweep and with the sheet). Intended
+differences: at mid and deep zoom the densest place draws 8 000 of its 9 000–36 000 edges in view, so
+it looks somewhat lighter (1.2–1.6 % of the canvas differs); the canvas now clips to its bounds
+(before, edges and nodes near the top were drawn over the summary and the legend).
+
+## How rendering works (WP4)
+
+Where to look: *which edges are drawn* — `map/EdgeLod.kt`; *what a frame draws and in which order* —
+`ui/map/MapRenderer.kt`; *how bubbles collapse* — `map/Bubbles.kt`; per-snapshot arrays —
+`map/MapScene.kt` (built in `MapPipeline`, the `scene` stage of the refresh line); positions during a
+layout move and community circles — `map/FrameGeometry.kt`; camera, gestures and the frame loop —
+`ui/map/MapCanvas.kt`.
+
+- **Edge levels.** Every node ranks its edges by weight (ties: shorter distance, then the other
+  endpoint); an edge's level is the better of its two ranks. Level < K is the union of every node's
+  K strongest edges (local-rank sparsification, Satuluri et al., SIGMOD 2011): the levels are nested
+  and add at most one edge per node each, so dense groups thin out evenly while chains and sparse
+  places keep all their edges. Computed once per snapshot (`EdgeLod.levels`).
+- **Line budget.** Each frame counts the lines in view by level and draws the strongest whole
+  levels that fit `EdgeLod.EDGE_BUDGET` (8 000) plus the fitting fraction of the next level, faded
+  by that fraction (`Kf − level`), so the alpha drawn equals the budget and panning fades the marginal
+  level instead of popping it. When everything in view fits (zoomed in), every edge is drawn. The
+  overshoot is at most the part of one level that is drawn (≤ visible nodes). A community or
+  community pair entirely in view is counted from its precomputed level histogram without touching
+  its edges, and its edges are stored sorted by level, so drawing stops at the cutoff; only groups
+  cut by the screen edge are culled edge by edge (segment bounding box against the view).
+- **Bundles.** Edges between two communities are one group. If one side is a bubble, they are drawn
+  as one line per node of the other side (both bubbles: one line), at the strongest member edge's
+  alpha and the lowest member level, and count against the budget like edges. While either side is
+  mid-transition its edges are drawn individually between the animated positions, also under the budget.
+- **Batching.** Lines go into 16 alpha buckets (alpha rounded to 1/16) of reusable `FloatArray`s,
+  one `Canvas.drawLines` each: same-colour translucent lines blend the same in any order.
+- **Everything else per frame** reads per-index arrays (`NodeStyles`: colours, icons, radii, orders;
+  `MapScene`: fades, communities) and reusable scratch (`SceneScratch`, `LabelOcclusion` on primitive
+  arrays); labels and counts are drawn with native `Paint`s built from the Material text styles and
+  measured once per node on first use. Bubble transitions and layout moves are advanced by one frame
+  loop that runs only while something animates; the draw lambda only reads state. Nothing allocates
+  per frame (MapBenchmark: 0.1 bytes per frame for bubbles + edge planning).
+- **Tuning.** On the emulator (`-gpu host`, fast build) the draw lambda's time is about linear in
+  the lines drawn, and so is rasterisation (gfxinfo); see "Draw time against lines" below for the
+  numbers. On the phone, run the tour (`--ez tour true`) and read the `lines` and `draw ms` columns
+  of `map: tour` to pick a budget; the visual cost of a smaller budget is that mid-zoom views of
+  dense places look lighter.

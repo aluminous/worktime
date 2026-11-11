@@ -32,7 +32,9 @@ export JAVA_HOME=/opt/homebrew/opt/openjdk@21/libexec/openjdk.jdk/Contents/Home
 ./gradlew testDebugUnitTest              # JVM unit tests (SlotSchedule, Matcher, map, LocationStyle)
 ./gradlew installDebug                   # or: adb install -r app/build/outputs/apk/debug/app-debug.apk
 ./gradlew assembleFast                   # -> app/build/outputs/apk/fast/app-fast.apk
-./gradlew installFast                    # then AOT-compile it (otherwise ART starts on JIT + baseline profile):
+./gradlew installFast                    # installs on EVERY connected device; with a phone attached use
+                                         # adb -s emulator-5554 install -r app/build/outputs/apk/fast/app-fast.apk
+                                         # then AOT-compile it (otherwise ART starts on JIT + baseline profile):
 adb shell cmd package compile -m speed -f us.alumino.worktime.debug
 # Map pipeline benchmark on SyntheticWorld (skipped unless MAP_BENCH is set: real, year, or 1 for both);
 # prints and writes app/build/reports/map-bench/<preset>.md
@@ -70,9 +72,9 @@ Full checklist: "Verification" section of the plan. Quick pointers:
   Other extras on the same receiver: `--ez test true` (one test scan), `--ei bench 50` (aggregate
   upsert timing), `--es seed small|real|year` (**emulator only**, refuses elsewhere: replaces the map
   aggregates with a `debug/SyntheticWorld` preset, adds its last scan, points Home / Work at its
-  BSSIDs, clears the stored layout), `--ez tour true` (camera tour of the open map, `ui/MapTour`;
-  logs `map: tour …` draw times). Map log lines: every computed snapshot logs `map: refresh … (query,
-  load, graph, solve, align, pack, communities, save) · … · <reason>` (first open, data changed,
+  BSSIDs, clears the stored layout), `--ez tour true` (camera tour of the open map, `ui/map/MapTour` along `map/TourPath`;
+  logs `map: tour …` draw times and edge lines drawn). Map log lines: every computed snapshot logs `map: refresh … (query,
+  load, graph, solve, align, pack, communities, scene, save) · … · <reason>` (first open, data changed,
   grouping changed, recompute, rebuild); an open with nothing new logs `map: up to date`; each open
   logs `map: first draw … ms after opening` and the first frame's `map: labels` measuring time. A test
   scan (`--ez test true`) with the map open triggers a background refresh.
@@ -95,6 +97,14 @@ Full checklist: "Verification" section of the plan. Quick pointers:
   for the process (released on `onTrimMemory` ≥ `TRIM_MEMORY_BACKGROUND`), refreshed in `appScope` when
   `AggregateDao.versions()` or the grouping differs from the snapshot's; "Recompute", the grouping toggle
   and "Rebuild map data" go through the store. Pairs are read in keyset-paged chunks into a `PairTable`.
+- Map rendering: `MapPipeline` builds a `MapScene` (flat per-node / per-edge / per-community arrays,
+  edges grouped by community and community pair, sorted by `EdgeLod` level) into each snapshot. The
+  screen is `ui/map/`: `MapScreen` (scaffold, menu, dialogs), `MapCanvas` (camera, gestures, frame
+  loop, tour), `MapRenderer` (draw passes, native `Paint`s, `NodeStyles`), `NodeSheet`, `LabelOcclusion`,
+  `MapTour`. The pure per-frame logic is in `map/`: `EdgeLod` (edge levels, line budget
+  `EDGE_BUDGET`, batching), `Bubbles` (collapse / expand), `FrameGeometry` (positions during a
+  layout move, community circles). Draw code must not allocate, look anything up by BSSID or write
+  state; MapBenchmark times the per-frame part. How it works and how to tune: `docs/map-perf.md`.
 - The map reads the long-term aggregates `bssid_node` / `bssid_pair` (`map/Aggregates`, upserted per scan in the sightings' transaction, nodes pruned after 365 days); `Aggregates.rebuild` recreates them from raw sightings (startup backfill, map ⋮ "Rebuild map data"); `--ei bench 50` on `DebugTriggerReceiver` times a 1 225-pair update.
 - Settings' "Stored data" counts come from `DataStatsDao` (read-only aggregate `Flow`s; no entities).
 - Locations are shown as `LocationChip` / `LocationDot` (colour + icon from

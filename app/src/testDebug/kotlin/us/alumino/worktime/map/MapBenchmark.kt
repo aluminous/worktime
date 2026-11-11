@@ -103,6 +103,15 @@ class MapBenchmark {
             beforeSnapshot.graph.nodes[it].bssid to Point(beforeSnapshot.reference.x(it).toDouble(), beforeSnapshot.reference.y(it).toDouble())
         }
         stages.time("pipeline, warm") { MapPipeline.run(input, true, storedGrouped, beforeSnapshot) }
+        val es = coldSnapshot.graph.edges
+        stages.time("  of which edge levels") {
+            EdgeLod.levels(
+                coldSnapshot.graph.nodes.size, IntArray(es.size) { es[it].a }, IntArray(es.size) { es[it].b },
+                DoubleArray(es.size) { es[it].weight }, DoubleArray(es.size) { es[it].distance },
+            )
+        }
+        stages.time("scene build (grouping on)") { MapScene.build(coldSnapshot.graph, coldSnapshot.communities, 0) }
+        val tour = tourFrames(coldSnapshot)
 
         // Heap a snapshot keeps (the screen holds one, two during a refresh), and the pair table's.
         fun used(): Long {
@@ -144,9 +153,75 @@ class MapBenchmark {
             appendLine("|---|---:|---:|")
             for (s in setup) appendLine("| ${s.name} (once, setup) | %.0f | %.0f |".format(s.ms, s.bytes / 1e6))
             for (s in stages) appendLine("| ${s.name} | %.1f | %.1f |".format(s.ms, s.bytes / 1e6))
+            appendLine()
+            append(tour)
         }
         println(report)
         File("build/reports/map-bench").apply { mkdirs() }.resolve("${preset.name.lowercase()}.md").writeText(report)
+    }
+
+    /**
+     * The per-frame CPU work of drawing ([Bubbles.update] + [EdgeLod.Planner.plan]; not the label and
+     * node passes or the draw calls) along the device tour ([TourPath]) on the emulator's canvas
+     * (2 076 × 1 600 px, 2.4375 px per dp) at 60 frames a second, after 3 s at fit. Per frame: the
+     * median over [RUNS] tours after [WARMUP]; allocation over the timed tours.
+     */
+    private fun tourFrames(snapshot: MapSnapshot): String {
+        val width = 2076f
+        val height = 1600f
+        val dp = 2.4375f
+        val scene = snapshot.scene
+        val layout = Layout.pack(snapshot.solved, width.toDouble() / height)
+        val geometry = FrameGeometry(scene).apply { setLayout(layout.points, null) }
+        val planner = EdgeLod.Planner(scene)
+        val lines = LineBatches()
+        val bounds = FloatArray(4).also { geometry.bounds(it) }
+        val fitScale = 0.85f * minOf(width / maxOf(bounds[2] - bounds[0], 10f), height / maxOf(bounds[3] - bounds[1], 10f))
+        val fit = TourPath.View((bounds[0] + bounds[2]) / 2, (bounds[1] + bounds[3]) / 2, fitScale)
+        val focus = TourPath.focus(scene, geometry, width, fitScale * 0.5f, fitScale * 50f)
+        val views = (0 until TourPath.FRAMES).map { TourPath.view(it, fit, focus, fitScale * 50f, bounds[0], bounds[2], width) }
+        val linear = Bubbles.Ease { it }
+        val frameNanos = 16_666_667L
+        val nanos = Array(RUNS) { LongArray(views.size) }
+        val drawn = IntArray(views.size)
+        val candidates = IntArray(views.size)
+        var allocated = 0L
+        for (run in -WARMUP until RUNS) {
+            val bubbles = Bubbles(scene)
+            fun frame(k: Long, v: TourPath.View) {
+                bubbles.update(k * frameNanos, v.scale, geometry, 96 * dp, 120 * dp, -1, true, linear)
+                planner.plan(geometry, bubbles.expansion, v.scale, width / 2 - v.x * v.scale, height / 2 - v.y * v.scale, width, height, lines)
+            }
+            for (k in 0 until 180) frame(k.toLong(), fit)
+            val b0 = threads.currentThreadAllocatedBytes
+            for ((i, v) in views.withIndex()) {
+                val t0 = System.nanoTime()
+                frame(180L + i, v)
+                if (run >= 0) nanos[run][i] = System.nanoTime() - t0
+                drawn[i] = planner.lastLines
+                candidates[i] = planner.lastCandidates
+            }
+            if (run >= 0) allocated += threads.currentThreadAllocatedBytes - b0
+        }
+        val perFrame = views.indices.map { i -> median(nanos.map { it[i] / 1e6 }) }
+        fun row(name: String, frames: List<Int>): String {
+            val ms = frames.map { perFrame[it] }.sorted()
+            val ls = frames.map { drawn[it] }.sorted()
+            fun <T> List<T>.p(q: Double) = this[(Math.ceil(q * size).toInt() - 1).coerceIn(0, size - 1)]
+            val cs = frames.map { candidates[it] }.sorted()
+            return "| $name | ${frames.size} | %.2f | %.2f | %.2f | %.2f | ${cs.p(0.5)} | ${cs.last()} | ${ls.p(0.5)} | ${ls.last()} |".format(ms.p(0.5), ms.p(0.9), ms.p(0.99), ms.last())
+        }
+        return buildString {
+            appendLine("## Per frame (tour: bubbles + edge planning)")
+            appendLine()
+            appendLine("Lines in view (edges and bundled lines, before the cutoff) and drawn. Scene: ${scene.edgeCount} edges, ${scene.groupCount} groups, ${scene.levelCount} levels; budget ${EdgeLod.EDGE_BUDGET} lines; " +
+                "allocated %.1f bytes per frame over the timed tours.".format(allocated.toDouble() / (RUNS * views.size)))
+            appendLine()
+            appendLine("| phase | frames | ms p50 | p90 | p99 | max | in view p50 | in view max | drawn p50 | drawn max |")
+            appendLine("|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|")
+            appendLine(row("all", views.indices.toList()))
+            for ((k, phase) in TourPath.PHASES.withIndex()) appendLine(row(phase.first, views.indices.filter { TourPath.phaseOf(it).first == k }))
+        }
     }
 
     private companion object {

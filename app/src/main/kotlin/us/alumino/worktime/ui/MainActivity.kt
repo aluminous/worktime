@@ -22,6 +22,7 @@ import androidx.navigation.compose.rememberNavController
 import androidx.navigation.toRoute
 import kotlinx.serialization.Serializable
 import us.alumino.worktime.schedule.AlarmScheduler
+import us.alumino.worktime.ui.map.MapScreen
 
 /** Navigation destinations (type-safe routes). */
 @Serializable object MainRoute
