@@ -3,6 +3,7 @@ package us.alumino.worktime.map
 import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
+import kotlin.math.sqrt
 
 /**
  * How the map chooses which edges to draw in a frame: edge levels of detail under a line budget.
@@ -29,11 +30,14 @@ import kotlin.math.min
  * frame) fades the marginal level rather than popping it. Zoomed in, all candidates fit: every edge in
  * view is drawn, so the density of a group stays visible. Lines into collapsed bubbles are bundled
  * ([MapScene]): one line stands for the edges between a node and a bubble (or two bubbles), at the
- * lowest level among them, and counts against the budget like an edge.
+ * lowest level among them, and counts against the budget like an edge. A bundled line stops
+ * [Bubbles.RIM_GAP_DP] short of each bubble's rim ([Bubbles.radiusDp]), so overlapping bubbles and
+ * the lines between them stay apart; with no room left between two rims it is not drawn (nor
+ * counted). Its width grows with the edges it stands for ([widthClass]); individual edges are 1 dp.
  *
- * The planner writes lines in screen pixels into [LineBatches], one batch per quantised alpha, which
- * the renderer draws with one `drawLines` call each. Nothing here allocates once the scratch buffers
- * have grown to the largest frame.
+ * The planner writes lines in screen pixels into [LineBatches], one batch per width class and
+ * quantised alpha, which the renderer draws with one `drawLines` call each. Nothing here allocates
+ * once the scratch buffers have grown to the largest frame.
  */
 object EdgeLod {
     /**
@@ -45,6 +49,25 @@ object EdgeLod {
      * has ~9 000 edges in view). Tune on the phone with the tour's `lines` and gfxinfo numbers.
      */
     const val EDGE_BUDGET = 8_000
+
+    /**
+     * Width classes of lines: class k is [widthDp] k wide. Individual edges are class 0 (1 dp); a
+     * bundled line standing for n edges is class round(log2 n), capped, so width says how many
+     * edges and alpha how strong the strongest is. Five classes keep the batches few.
+     */
+    const val WIDTH_CLASSES = 5
+
+    /** Width class of a line standing for [edges] edges: round(log2 [edges]), at most [WIDTH_CLASSES] − 1. */
+    fun widthClass(edges: Int): Int {
+        if (edges <= 1) return 0
+        val floor = 31 - Integer.numberOfLeadingZeros(edges)
+        // Round in log space: up once edges ≥ 2^(floor + ½), i.e. edges² ≥ 2^(2·floor + 1).
+        val k = if (edges.toLong() * edges >= 1L shl (2 * floor + 1)) floor + 1 else floor
+        return min(k, WIDTH_CLASSES - 1)
+    }
+
+    /** Stroke width in dp of width class [k]: 1 dp, plus 0.75 dp per doubling of the edges, up to 4 dp. */
+    fun widthDp(k: Int): Float = 1f + 0.75f * k
 
     /**
      * Level of every edge ([a], [b] endpoints; [weight], [distance] as in [Edge]) among [nodeCount]
@@ -126,6 +149,8 @@ object EdgeLod {
      * Not thread-safe (one frame at a time).
      */
     class Planner(private val scene: MapScene) {
+        /** Per community: its bubble's radius in dp ([Bubbles.radiusDp]). */
+        private val bubbleDp = FloatArray(scene.communityCount) { Bubbles.radiusDp(scene.communitySize(it)) }
         private val hist = IntArray(scene.levelCount + 1)
         /** Per group this frame: [SKIP], [FULL], [PARTIAL] or [BUNDLE]. */
         private val mode = ByteArray(scene.groupCount)
@@ -157,11 +182,13 @@ object EdgeLod {
         private var vt = 0f
         private var vr = 0f
         private var vb = 0f
+        private var dp = 1f
 
         /**
          * Fills [out] with this frame's lines in screen pixels (screen = offset + world × [scale]),
-         * for a [width] × [height] px canvas. [geometry] holds this frame's world positions and
-         * community circles, [expansion] each community's 0 (bubble) … 1 (nodes) ([Bubbles]).
+         * for a [width] × [height] px canvas at [dp] px per dp (bubble sizes). [geometry] holds this
+         * frame's world positions and community circles, [expansion] each community's 0 (bubble) … 1
+         * (nodes) ([Bubbles]).
          */
         fun plan(
             geometry: FrameGeometry,
@@ -171,6 +198,7 @@ object EdgeLod {
             offsetY: Float,
             width: Float,
             height: Float,
+            dp: Float,
             out: LineBatches,
             budget: Int = EDGE_BUDGET,
         ) {
@@ -183,6 +211,7 @@ object EdgeLod {
             vt = -offsetY / scale
             vr = (width - offsetX) / scale
             vb = (height - offsetY) / scale
+            this.dp = dp
             out.clear()
             hist.fill(0)
             partialCount = 0
@@ -284,17 +313,47 @@ object EdgeLod {
             val ca = s.groupA[gi]
             val cb = s.groupB[gi]
             if (p[ca] == 0f && p[cb] == 0f) {
-                if (visible(g.centroidX[ca], g.centroidY[ca], g.centroidX[cb], g.centroidY[cb])) {
+                if (visible(g.centroidX[ca], g.centroidY[ca], g.centroidX[cb], g.centroidY[cb]) &&
+                    room(g.centroidX[ca], g.centroidY[ca], rimPx(ca), g.centroidX[cb], g.centroidY[cb], rimPx(cb))
+                ) {
                     addBundled(-(gi + 1), cb, s.edgeLevel[s.groupStart[gi]])
                 }
                 return
             }
             val side = if (p[ca] == 0f) 1 else 0
             val bubble = if (side == 0) cb else ca
+            val bx = g.centroidX[bubble]
+            val by = g.centroidY[bubble]
+            val rb = rimPx(bubble)
             for (k in s.sideStart[2 * gi + side] until s.sideStart[2 * gi + side + 1]) {
                 val i = s.sideNode[k]
-                if (visible(g.x(i), g.y(i), g.centroidX[bubble], g.centroidY[bubble])) addBundled(k, bubble, s.sideLevel[k])
+                if (visible(g.x(i), g.y(i), bx, by) && room(g.x(i), g.y(i), 0f, bx, by, rb)) addBundled(k, bubble, s.sideLevel[k])
             }
+        }
+
+        /** Where a bundled line ends short of community [c]'s bubble: its radius plus the rim gap, in px. */
+        private fun rimPx(c: Int): Float = (bubbleDp[c] + Bubbles.RIM_GAP_DP) * dp
+
+        /** Whether a line between world points a and b, cut back by [ra] and [rb] px at its ends, has any length left. */
+        private fun room(ax: Float, ay: Float, ra: Float, bx: Float, by: Float, rb: Float): Boolean {
+            val dx = (bx - ax) * scale
+            val dy = (by - ay) * scale
+            val r = ra + rb
+            return dx * dx + dy * dy > r * r
+        }
+
+        /** Adds the line between world points a and b cut back by [ra] and [rb] px (caller checked [room]). */
+        private fun addTrimmed(alpha: Float, widthClass: Int, ax: Float, ay: Float, ra: Float, bx: Float, by: Float, rb: Float, out: LineBatches) {
+            val x0 = ox + ax * scale
+            val y0 = oy + ay * scale
+            val x1 = ox + bx * scale
+            val y1 = oy + by * scale
+            val dx = x1 - x0
+            val dy = y1 - y0
+            val d = sqrt(dx * dx + dy * dy)
+            val ux = dx / d
+            val uy = dy / d
+            out.add(alpha, x0 + ux * ra, y0 + uy * ra, x1 - ux * rb, y1 - uy * rb, widthClass)
         }
 
         private fun emitEdge(e: Int, kf: Float, out: LineBatches) {
@@ -315,16 +374,16 @@ object EdgeLod {
                 val ca = s.groupA[gi]
                 val cb = s.groupB[gi]
                 val alpha = s.bundleAlpha[gi] * min(g.communityAppear(ca), g.communityAppear(cb)) * factor(s.edgeLevel[s.groupStart[gi]], kf)
-                out.add(
-                    alpha,
-                    ox + g.centroidX[ca] * scale, oy + g.centroidY[ca] * scale,
-                    ox + g.centroidX[cb] * scale, oy + g.centroidY[cb] * scale,
+                addTrimmed(
+                    alpha, widthClass(s.bundleEdges(gi)),
+                    g.centroidX[ca], g.centroidY[ca], rimPx(ca), g.centroidX[cb], g.centroidY[cb], rimPx(cb), out,
                 )
                 return
             }
+            // A node's line: from the node's centre (drawn over it) to the bubble's rim.
             val i = s.sideNode[line]
             val alpha = s.sideAlpha[line] * min(g.appear(i), g.communityAppear(bubble)) * factor(s.sideLevel[line], kf)
-            out.add(alpha, ox + g.x(i) * scale, oy + g.y(i) * scale, ox + g.centroidX[bubble] * scale, oy + g.centroidY[bubble] * scale)
+            addTrimmed(alpha, widthClass(s.sideEdges[line]), g.x(i), g.y(i), 0f, g.centroidX[bubble], g.centroidY[bubble], rimPx(bubble), out)
         }
 
         private companion object {
@@ -337,26 +396,27 @@ object EdgeLod {
 }
 
 /**
- * A frame's lines grouped by quantised alpha: [BUCKETS] batches of (x0, y0, x1, y1) floats, drawn
- * with one call each. Translucent lines of one colour blend the same in any order, so batching
- * changes nothing on screen except alpha rounding (to the nearest 1/[BUCKETS], at most 1/32 off).
- * Buffers grow to the largest frame and are reused.
+ * A frame's lines grouped by width class ([EdgeLod.widthClass]) and quantised alpha: [BATCHES]
+ * batches of (x0, y0, x1, y1) floats, batch `widthClass · BUCKETS + alpha bucket`, drawn with one
+ * call each (only the non-empty ones; nearly all lines are 1 dp edges). Translucent lines of one
+ * colour blend the same in any order, so batching changes nothing on screen except alpha rounding
+ * (to the nearest 1/[BUCKETS], at most 1/32 off). Buffers grow to the largest frame and are reused.
  */
 class LineBatches {
-    /** Coordinates of batch k: [counts] k floats of [coords] k. */
-    val coords = Array(BUCKETS) { FloatArray(256) }
-    val counts = IntArray(BUCKETS)
+    /** Coordinates of batch k: [counts] k floats of [coords] k. Wider classes hold only bundled lines: start small. */
+    val coords = Array(BATCHES) { FloatArray(if (it < BUCKETS) 256 else 16) }
+    val counts = IntArray(BATCHES)
 
     /** Lines in all batches. */
     val lines: Int get() = counts.sum() / 4
 
     fun clear() = counts.fill(0)
 
-    /** Adds a line at [alpha]; false (and nothing added) if it rounds to invisible. */
-    fun add(alpha: Float, x0: Float, y0: Float, x1: Float, y1: Float): Boolean {
+    /** Adds a line at [alpha] in [widthClass]; false (and nothing added) if it rounds to invisible. */
+    fun add(alpha: Float, x0: Float, y0: Float, x1: Float, y1: Float, widthClass: Int = 0): Boolean {
         val k = (alpha * BUCKETS + 0.5f).toInt() - 1
         if (k < 0) return false
-        val bucket = min(k, BUCKETS - 1)
+        val bucket = widthClass * BUCKETS + min(k, BUCKETS - 1)
         var a = coords[bucket]
         val n = counts[bucket]
         if (n + 4 > a.size) {
@@ -372,9 +432,14 @@ class LineBatches {
     }
 
     companion object {
+        /** Alpha levels per width class. */
         const val BUCKETS = 16
+        const val BATCHES = EdgeLod.WIDTH_CLASSES * BUCKETS
 
         /** The alpha batch [k] is drawn with. */
-        fun alphaOf(k: Int): Float = (k + 1f) / BUCKETS
+        fun alphaOf(k: Int): Float = (k % BUCKETS + 1f) / BUCKETS
+
+        /** The width class ([EdgeLod.widthDp]) batch [k] is drawn with. */
+        fun widthClassOf(k: Int): Int = k / BUCKETS
     }
 }

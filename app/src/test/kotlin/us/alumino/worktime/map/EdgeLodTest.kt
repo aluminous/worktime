@@ -2,9 +2,11 @@ package us.alumino.worktime.map
 
 import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.random.Random
 
 class EdgeLodTest {
@@ -33,20 +35,34 @@ class EdgeLodTest {
     private fun geometry(s: MapScene, points: FloatArray = FloatArray(2 * s.nodeCount) { (it / 2 % 10 + if (it % 2 == 0) 0 else it / 20).toFloat() }) =
         FrameGeometry(s).apply { setLayout(points, null) }
 
-    private class Line(val alpha: Float, val x0: Float, val y0: Float, val x1: Float, val y1: Float)
-
-    private fun LineBatches.all(): List<Line> = (0 until LineBatches.BUCKETS).flatMap { k ->
-        val c = coords[k]
-        (0 until counts[k] / 4).map { Line(LineBatches.alphaOf(k), c[4 * it], c[4 * it + 1], c[4 * it + 2], c[4 * it + 3]) }
+    private class Line(val alpha: Float, val widthClass: Int, val x0: Float, val y0: Float, val x1: Float, val y1: Float) {
+        val length: Float get() = hypot(x1 - x0, y1 - y0)
     }
 
-    /** Plans a frame showing world [0, 100]² at 10 px per metre (1 000 px square). */
-    private fun plan(s: MapScene, g: FrameGeometry, expansion: FloatArray = FloatArray(s.communityCount) { 1f }, budget: Int = EdgeLod.EDGE_BUDGET, view: Float = 1000f): Pair<EdgeLod.Planner, LineBatches> {
+    private fun LineBatches.all(): List<Line> = (0 until LineBatches.BATCHES).flatMap { k ->
+        val c = coords[k]
+        (0 until counts[k] / 4).map { Line(LineBatches.alphaOf(k), LineBatches.widthClassOf(k), c[4 * it], c[4 * it + 1], c[4 * it + 2], c[4 * it + 3]) }
+    }
+
+    /** Plans a frame showing world [0, 100]² at 10 px per metre (1 000 px square), [dp] px per dp. */
+    private fun plan(
+        s: MapScene,
+        g: FrameGeometry,
+        expansion: FloatArray = FloatArray(s.communityCount) { 1f },
+        budget: Int = EdgeLod.EDGE_BUDGET,
+        view: Float = 1000f,
+        dp: Float = 1f,
+    ): Pair<EdgeLod.Planner, LineBatches> {
         val planner = EdgeLod.Planner(s)
         val out = LineBatches()
-        planner.plan(g, expansion, 10f, 0f, 0f, view, view, out, budget)
+        planner.plan(g, expansion, 10f, 0f, 0f, view, view, dp, out, budget)
         return planner to out
     }
+
+    /** Where a bundled line should end short of community [c]'s bubble centre, in px at [dp]. */
+    private fun rim(s: MapScene, c: Int, dp: Float = 1f) = (Bubbles.radiusDp(s.communitySize(c)) + Bubbles.RIM_GAP_DP) * dp
+
+    private fun distance(x0: Float, y0: Float, x1: Float, y1: Float) = hypot(x1 - x0, y1 - y0)
 
     @Test
     fun levelsAreEveryNodesStrongestEdges() {
@@ -163,27 +179,106 @@ class EdgeLodTest {
         val geo = geometry(s, points)
         fun expectAlpha(w: Double, actual: Float) = assertEquals(MapScene.weightAlpha(w), actual, 0.5f / LineBatches.BUCKETS + 1e-6f)
 
-        // Both collapsed: one line between the bubbles, at the strongest member edge's alpha.
-        val (_, both) = plan(s, geo, floatArrayOf(0f, 0f))
+        // Edge counts: the bundle has all four; per side node, its edges into the other community.
+        val bundle = (0 until s.groupCount).single { s.groupA[it] != s.groupB[it] }
+        assertEquals(4, s.bundleEdges(bundle))
+        fun sideCounts(side: Int) = (s.sideStart[2 * bundle + side] until s.sideStart[2 * bundle + side + 1]).associate { s.sideNode[it] to s.sideEdges[it] }
+        assertEquals(mapOf(0 to 2, 1 to 1, 2 to 1), sideCounts(0))
+        assertEquals(mapOf(4 to 2, 5 to 1, 6 to 1), sideCounts(1))
+
+        // Both collapsed: one line between the bubbles' rims, at the strongest member edge's alpha,
+        // two doublings of edges wide.
+        val dp = 2f
+        val (_, both) = plan(s, geo, floatArrayOf(0f, 0f), dp = dp)
         val l = both.all().single()
         expectAlpha(0.9, l.alpha)
-        assertEquals(geo.centroidX[0] * 10, l.x0, 1e-3f)
-        assertEquals(geo.centroidX[1] * 10, l.x1, 1e-3f)
+        assertEquals(EdgeLod.widthClass(4), l.widthClass)
+        val ax = geo.centroidX[0] * 10
+        val ay = geo.centroidY[0] * 10
+        val bx = geo.centroidX[1] * 10
+        val by = geo.centroidY[1] * 10
+        assertEquals(rim(s, 0, dp), distance(ax, ay, l.x0, l.y0), 1e-2f)
+        assertEquals(rim(s, 1, dp), distance(bx, by, l.x1, l.y1), 1e-2f)
+        // On the centre line: the trimmed line plus both cut-offs is the centre distance.
+        assertEquals(distance(ax, ay, bx, by), rim(s, 0, dp) + l.length + rim(s, 1, dp), 1e-2f)
 
-        // B collapsed: one line per distinct A node with cross edges (0, 1, 2), at its strongest edge.
-        val (_, one) = plan(s, geo, floatArrayOf(1f, 0f))
-        val lines = one.all().filter { it.x1 == geo.centroidX[1] * 10 } // into B's bubble
+        // B collapsed: one line per distinct A node with cross edges (0, 1, 2), at its strongest
+        // edge, as wide as its edge count, from the node's centre to B's rim.
+        val (_, one) = plan(s, geo, floatArrayOf(1f, 0f), dp = dp)
+        val drawn = one.all()
+        val lines = drawn.filter { abs(distance(bx, by, it.x1, it.y1) - rim(s, 1, dp)) < 1e-2f }
         assertEquals(3, lines.size)
         val byNode = lines.associateBy { (it.x0 / 10).toInt() }
         expectAlpha(0.9, byNode.getValue(0).alpha)
         expectAlpha(0.5, byNode.getValue(1).alpha)
         expectAlpha(0.4, byNode.getValue(2).alpha)
-        // Plus A's internal clique, individually.
-        assertEquals(6, one.all().size - 3)
+        assertEquals(EdgeLod.widthClass(2), byNode.getValue(0).widthClass)
+        assertEquals(0, byNode.getValue(1).widthClass)
+        for ((node, line) in byNode) {
+            assertEquals(geo.x(node) * 10, line.x0, 1e-3f)
+            assertEquals(geo.y(node) * 10, line.y0, 1e-3f)
+        }
+        // Plus A's internal clique, individually, 1 dp.
+        assertEquals(6, drawn.size - 3)
+        assertTrue(drawn.filter { it !in lines }.all { it.widthClass == 0 })
 
-        // Mid-transition: every cross edge individually (between animated positions).
-        val (_, mid) = plan(s, geo, floatArrayOf(1f, 0.5f))
+        // Mid-transition: every cross edge individually (between animated positions), 1 dp.
+        val (_, mid) = plan(s, geo, floatArrayOf(1f, 0.5f), dp = dp)
         assertEquals(6 + 6 + 4, mid.all().size)
+        assertTrue(mid.all().all { it.widthClass == 0 })
+    }
+
+    @Test
+    fun noBundledLineWhereBubblesTouchOrANodeIsInsideOne() {
+        // Communities A = 0..3, B = 4..7 with one cross edge 0-4; B's members at x 20..23 m.
+        val g = graph(8, clique(4) + clique(4, offset = 4) + Triple(0, 4, 0.5))
+        val s = scene(g, listOf((0..3).toList(), (4..7).toList()))
+        val points = FloatArray(16) { i -> val node = i / 2; if (i % 2 == 0) (node + if (node >= 4) 16 else 0).toFloat() else 5f }
+        val geo = geometry(s, points)
+        val centres = (geo.centroidX[1] - geo.centroidX[0]) * 10 // 200 px
+        // Both rims (radius + gap) are 8.2 dp: choose px per dp so that they just leave room, or just meet.
+        val roomy = centres / (rim(s, 0) + rim(s, 1)) * 0.99f
+        val (p1, out1) = plan(s, geo, floatArrayOf(0f, 0f), dp = roomy)
+        assertEquals(1, out1.lines)
+        assertEquals(1, p1.lastCandidates)
+        // A little more px per dp and the rims plus gaps meet: no line, and nothing counted.
+        val touching = centres / (rim(s, 0) + rim(s, 1)) * 1.01f
+        val (p2, out2) = plan(s, geo, floatArrayOf(0f, 0f), dp = touching)
+        assertEquals(0, out2.lines)
+        assertEquals(0, p2.lastCandidates)
+        // A's node 0 inside B's rim: no line into the bubble either.
+        val nodeToB = (geo.centroidX[1] - geo.x(0)) * 10
+        val (_, out3) = plan(s, geo, floatArrayOf(1f, 0f), dp = nodeToB / rim(s, 1) * 1.01f)
+        assertEquals(6, out3.lines) // A's clique only
+        val (_, out4) = plan(s, geo, floatArrayOf(1f, 0f), dp = nodeToB / rim(s, 1) * 0.99f)
+        assertEquals(7, out4.lines)
+    }
+
+    @Test
+    fun widthClassGrowsWithLog2OfTheEdges() {
+        // 1 → 1 dp, 2 → 1.75, 4 → 2.5, 8 → 3.25, 16 and more → 4 dp.
+        val expected = mapOf(1 to 1f, 2 to 1.75f, 4 to 2.5f, 8 to 3.25f, 16 to 4f, 1000 to 4f)
+        for ((edges, dp) in expected) assertEquals(dp, EdgeLod.widthDp(EdgeLod.widthClass(edges)), 1e-6f)
+        // Rounded in log space: 3 edges (log2 1.58) is class 2, 5 (2.32) is class 2, 6 (2.58) is class 3.
+        assertEquals(listOf(0, 0, 1, 2, 2, 2, 3, 3), (0..7).map { EdgeLod.widthClass(it) })
+        assertEquals(3, EdgeLod.widthClass(11)) // log2 3.46
+        assertEquals(4, EdgeLod.widthClass(12)) // log2 3.58
+        // Monotone, and every class is used.
+        val classes = (1..100).map { EdgeLod.widthClass(it) }
+        assertEquals(classes.sorted(), classes)
+        assertEquals((0 until EdgeLod.WIDTH_CLASSES).toList(), classes.distinct())
+    }
+
+    @Test
+    fun lineBatchesSeparateWidthClasses() {
+        val b = LineBatches()
+        b.add(0.5f, 0f, 0f, 1f, 1f)
+        b.add(0.5f, 0f, 0f, 2f, 2f, widthClass = 3)
+        assertEquals(2, b.lines)
+        val used = (0 until LineBatches.BATCHES).filter { b.counts[it] > 0 }
+        assertEquals(listOf(0, 3), used.map { LineBatches.widthClassOf(it) })
+        assertTrue(used.all { abs(LineBatches.alphaOf(it) - 0.5f) <= 0.5f / LineBatches.BUCKETS })
+        assertFalse(b.add(0.01f, 0f, 0f, 1f, 1f, widthClass = 4))
     }
 
     @Test
@@ -195,10 +290,11 @@ class EdgeLodTest {
         assertArrayEquals(a.edgeLevel, b.edgeLevel)
         assertArrayEquals(a.edgeA, b.edgeA)
         assertArrayEquals(a.sideNode, b.sideNode)
+        assertArrayEquals(a.sideEdges, b.sideEdges)
         val ga = geometry(a, FloatArray(240) { Random(it).nextFloat() * 120f })
         val (_, x) = plan(a, ga, budget = 500)
         val (_, y) = plan(b, geometry(b, FloatArray(240) { Random(it).nextFloat() * 120f }), budget = 500)
-        for (k in 0 until LineBatches.BUCKETS) {
+        for (k in 0 until LineBatches.BATCHES) {
             assertEquals(x.counts[k], y.counts[k])
             assertArrayEquals(x.coords[k].copyOf(x.counts[k]), y.coords[k].copyOf(y.counts[k]), 0f)
         }

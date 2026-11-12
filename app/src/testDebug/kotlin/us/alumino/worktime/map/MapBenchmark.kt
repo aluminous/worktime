@@ -190,7 +190,7 @@ class MapBenchmark {
             val bubbles = Bubbles(scene)
             fun frame(k: Long, v: TourPath.View) {
                 bubbles.update(k * frameNanos, v.scale, geometry, 96 * dp, 120 * dp, -1, true, linear)
-                planner.plan(geometry, bubbles.expansion, v.scale, width / 2 - v.x * v.scale, height / 2 - v.y * v.scale, width, height, lines)
+                planner.plan(geometry, bubbles.expansion, v.scale, width / 2 - v.x * v.scale, height / 2 - v.y * v.scale, width, height, dp, lines)
             }
             for (k in 0 until 180) frame(k.toLong(), fit)
             val b0 = threads.currentThreadAllocatedBytes

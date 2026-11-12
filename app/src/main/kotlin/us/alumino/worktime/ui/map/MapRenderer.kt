@@ -12,19 +12,16 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.TextUnit
 import androidx.compose.ui.unit.dp
 import us.alumino.worktime.data.LocationWithBssids
+import us.alumino.worktime.map.Bubbles
 import us.alumino.worktime.map.EdgeLod
 import us.alumino.worktime.map.FrameGeometry
 import us.alumino.worktime.map.LineBatches
 import us.alumino.worktime.map.MapSnapshot
 import us.alumino.worktime.map.Node
 import us.alumino.worktime.ui.LocationStyle
-import kotlin.math.PI
 import kotlin.math.ceil
-import kotlin.math.cos
 import kotlin.math.ln
 import kotlin.math.max
-import kotlin.math.sin
-import kotlin.math.sqrt
 
 /** Zoom (relative to fit-to-screen) at which labels switch to [longLabel]. */
 internal const val LABEL_ZOOM = 2f
@@ -73,9 +70,9 @@ internal class NodeStyles(d: MapSnapshot, locations: List<LocationWithBssids>, r
 
     /** Per community: a member is ringed. */
     val communityRinged = BooleanArray(d.communities.size)
-    /** Per community: up to four location styles for its bubble's dots, most members first (-1: none). */
-    val dots = IntArray(4 * d.communities.size) { -1 }
-    /** Per community: its member count as text, and its bubble radius in px (grows slowly with the count). */
+    /** Per community: up to four location styles for its bubble's rim, most members first (-1: none). */
+    val rims = IntArray(4 * d.communities.size) { -1 }
+    /** Per community: its member count as text, and its bubble radius in px ([Bubbles.radiusDp]). */
     val countText = Array(d.communities.size) { d.communities[it].size.toString() }
     val bubbleRadius = FloatArray(d.communities.size)
 
@@ -120,20 +117,18 @@ internal class NodeStyles(d: MapSnapshot, locations: List<LocationWithBssids>, r
 
         for ((c, members) in d.communities.withIndex()) {
             communityRinged[c] = members.any { ringed[it] }
-            bubbleRadius[c] = with(density) { (12f + 2.5f * sqrt(members.size.toFloat())).coerceIn(14f, 30f).dp.toPx() }
+            bubbleRadius[c] = with(density) { Bubbles.radiusDp(members.size).dp.toPx() }
             val counts = HashMap<Int, Int>()
             for (i in members) if (nodeStyle[i] >= 0) counts.merge(nodeStyle[i], 1, Int::plus)
             // Most members first, then the lower location id.
             counts.entries.sortedWith(compareByDescending<Map.Entry<Int, Int>> { it.value }.thenBy { ids[it.key] })
-                .take(4).forEachIndexed { k, e -> dots[4 * c + k] = e.key }
+                .take(4).forEachIndexed { k, e -> rims[4 * c + k] = e.key }
         }
     }
 
     companion object {
         /** Designated nodes are drawn at least this big so their location icon fits inside. */
         val ICON_RADIUS: Dp = 8.dp
-        /** Location dots along a bubble's bottom edge. */
-        val DOT_RADIUS: Dp = 5.dp
     }
 }
 
@@ -156,44 +151,51 @@ internal class SceneScratch(val snapshot: MapSnapshot) {
 
 /**
  * Draws a frame of the map on a native [Canvas] in this order: edges ([EdgeLod]: batched lines),
- * bubbles (member count, location dots, highlight ring), nodes (designated last, with icon, rings),
- * labels (by priority, each only where it covers no higher-priority label, node or bubble). Holds
+ * bubbles (translucent disc, thin or location-coloured rim, member count if it fits, last-scan ring),
+ * nodes (designated last, with icon, rings), labels (by priority, each only where it covers no
+ * higher-priority label, node or bubble). Holds
  * one [Paint] per style, built from the theme's colours and typography so labels look as Compose
  * text did. Allocates nothing per frame; mutates only [SceneScratch].
  */
 internal class MapRenderer(private val colors: MapColors, labelStyle: TextStyle, countStyle: TextStyle, density: Density) {
     private val px = density.density
-    private val stroke = 1f * px
     private val labelGap = 3f * px
     private val haloPad = 2f * px
     private val labelMargin = 2f * px
     private val ringGap = 4f * px
     private val selectGap = 3f * px
     private val ringWidth = 2f * px
-    private val bubbleStrokeWidth = 1.5f * px
-    private val dotRadius = with(density) { NodeStyles.DOT_RADIUS.toPx() }
+    private val bubbleStrokeWidth = 1f * px
+    private val locationRimWidth = 2.5f * px
+    /**
+     * Clearance a member count needs on each side inside its bubble, across and up and down: without
+     * it the digits touch the rim and a small bubble reads as a circled numeral.
+     */
+    private val countPad = 3f * px
     private val occlusion = LabelOcclusion(cell = 48f * px)
 
     private val linePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
-        strokeWidth = stroke
         strokeCap = Paint.Cap.BUTT
     }
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
     private val ring = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val label = TextPaint(labelStyle, colors.label, density, Paint.Align.LEFT)
     private val count = TextPaint(countStyle, colors.count, density, Paint.Align.CENTER)
-    /** Location icons inside nodes and inside bubble dots: font size 1.1 × the radius, line height = font size. */
+    /** Widest digit of [count]: a count is taken to be digits × this wide (no per-frame measuring). */
+    private val digitWidth = (0..9).maxOf { count.paint.measureText(it.toString()) }
+    /** Location icons inside nodes: font size 1.1 × the radius, line height = font size. */
     private val nodeGlyph = TextPaint(glyphStyle(NodeStyles.ICON_RADIUS, density), Color.Black, density, Paint.Align.CENTER)
-    private val dotGlyph = TextPaint(glyphStyle(NodeStyles.DOT_RADIUS, density), Color.Black, density, Paint.Align.CENTER)
     private val halo = RectF()
+    private val arc = RectF()
 
     private val edgeArgb = colors.edge.toArgb()
     private val otherArgb = colors.other.toArgb()
     private val ringArgb = colors.ring.toArgb()
     private val lastScanArgb = colors.lastScan.toArgb()
     private val haloArgb = colors.halo.toArgb()
-    private val bubbleFillArgb = colors.bubbleFill.toArgb()
+    /** Bubbles are translucent so edges and nodes behind them stay visible. */
+    private val bubbleFillArgb = withAlpha(colors.bubbleFill.toArgb(), BUBBLE_FILL_ALPHA)
     private val bubbleStrokeArgb = colors.bubbleStroke.toArgb()
 
     /**
@@ -255,18 +257,20 @@ internal class MapRenderer(private val colors: MapColors, labelStyle: TextStyle,
         val g = geometry
         val p = expansion
 
-        // Edges: planned (culled, levelled, bundled) and batched by alpha.
+        // Edges: planned (culled, levelled, bundled) and batched by width and alpha.
         val lines = scratch.lines
-        scratch.planner.plan(g, p, scale, ox, oy, width, height, lines)
-        for (k in 0 until LineBatches.BUCKETS) {
+        scratch.planner.plan(g, p, scale, ox, oy, width, height, px, lines)
+        for (k in 0 until LineBatches.BATCHES) {
             val floats = lines.counts[k]
             if (floats == 0) continue
             linePaint.color = withAlpha(edgeArgb, LineBatches.alphaOf(k))
+            linePaint.strokeWidth = EdgeLod.widthDp(LineBatches.widthClassOf(k)) * px
             canvas.drawLines(lines.coords[k], 0, floats, linePaint)
         }
 
-        // Bubbles, under the nodes leaving them: member count inside, up to four location dots on
-        // the bottom edge; they fade out as the community expands.
+        // Bubbles, under the nodes leaving them: a translucent disc with a thin rim, or a thicker
+        // rim split among up to four locations' colours (clockwise from 12 o'clock, most members
+        // first); the member count where it fits inside. They fade out as the community expands.
         occlusion.reset(width, height)
         for (c in 0 until scene.communityCount) {
             if (p[c] >= 1f) continue
@@ -278,32 +282,28 @@ internal class MapRenderer(private val colors: MapColors, labelStyle: TextStyle,
             val alpha = g.communityAppear(c) * scene.communityFade[c] * (1f - p[c])
             fill.color = withAlpha(bubbleFillArgb, alpha)
             canvas.drawCircle(cx, cy, r, fill)
-            ring.color = withAlpha(bubbleStrokeArgb, alpha)
-            ring.strokeWidth = bubbleStrokeWidth
-            canvas.drawCircle(cx, cy, r, ring)
-            count.paint.color = withAlpha(count.argb, alpha)
-            canvas.drawText(styles.countText[c], cx, cy - count.height / 2f + count.baseline, count.paint)
-            var dots = 0
-            while (dots < 4 && styles.dots[4 * c + dots] >= 0) dots++
-            if (dots > 0) {
-                // Neighbouring dots overlap a little, centred on the bottom of the circle.
-                val step = (1.8f * dotRadius) / r
-                for (k in 0 until dots) {
-                    val s = styles.dots[4 * c + k]
-                    val angle = (PI / 2).toFloat() + (k - (dots - 1) / 2f) * step
-                    val x = cx + cos(angle) * r
-                    val y = cy + sin(angle) * r
-                    fill.color = withAlpha(styles.styleFill[s], alpha)
-                    canvas.drawCircle(x, y, dotRadius, fill)
-                    ring.color = withAlpha(bubbleFillArgb, alpha)
-                    ring.strokeWidth = stroke
-                    canvas.drawCircle(x, y, dotRadius, ring)
-                    if (styles.styleIcon[s].isNotEmpty()) {
-                        dotGlyph.paint.color = withAlpha(styles.styleOn[s], alpha)
-                        canvas.drawText(styles.styleIcon[s], x, y - dotGlyph.height / 2f + dotGlyph.baseline, dotGlyph.paint)
-                    }
+            var rims = 0
+            while (rims < 4 && styles.rims[4 * c + rims] >= 0) rims++
+            if (rims == 0) {
+                ring.color = withAlpha(bubbleStrokeArgb, alpha)
+                ring.strokeWidth = bubbleStrokeWidth
+                canvas.drawCircle(cx, cy, radius, ring)
+            } else {
+                ring.strokeWidth = locationRimWidth
+                arc.set(cx - radius, cy - radius, cx + radius, cy + radius)
+                val sweep = 360f / rims
+                for (k in 0 until rims) {
+                    ring.color = withAlpha(styles.styleFill[styles.rims[4 * c + k]], alpha)
+                    canvas.drawArc(arc, -90f + k * sweep, sweep, false, ring)
                 }
-                r += dotRadius
+                r += locationRimWidth / 2f
+            }
+            val text = styles.countText[c]
+            // From two digits up, and only where it fits: a single digit would fit a smaller bubble
+            // than "10" does, and labelling 8 and 9 but not 10 to 17 reads as a mistake.
+            if (text.length >= 2 && text.length * digitWidth + 2f * countPad <= 2f * radius) {
+                count.paint.color = withAlpha(count.argb, alpha)
+                canvas.drawText(text, cx, cy - count.height / 2f + count.baseline, count.paint)
             }
             if (styles.communityRinged[c]) {
                 r = max(r, radius + ringGap)
@@ -358,6 +358,11 @@ internal class MapRenderer(private val colors: MapColors, labelStyle: TextStyle,
         if (selected >= 0) drawLabel(canvas, scratch, selected, g, scale, ox, oy, longLabels)
         for (i in styles.labelOrder) if (i != selected) drawLabel(canvas, scratch, i, g, scale, ox, oy, longLabels)
         return lines.lines
+    }
+
+    private companion object {
+        /** Share of the theme's bubble fill colour's alpha a bubble is filled with. */
+        const val BUBBLE_FILL_ALPHA = 0.55f
     }
 
     private fun drawLabel(canvas: Canvas, scratch: SceneScratch, i: Int, g: FrameGeometry, scale: Float, ox: Float, oy: Float, longLabels: Boolean) {

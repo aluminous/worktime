@@ -1,5 +1,7 @@
 package us.alumino.worktime.map
 
+import kotlin.math.sqrt
+
 /**
  * Which communities are drawn as bubbles, and the animation between bubble and nodes: a
  * community narrower on screen than the collapse width becomes a bubble (its labels would be an
@@ -119,6 +121,27 @@ class Bubbles(private val scene: MapScene) {
         const val EXPAND_MS = 350
         /** Share of the canvas width a tapped bubble's community is zoomed to fill (well past [EXPAND_DP]). */
         const val BUBBLE_FILL = 0.6f
+
+        /*
+         * Bubble size. Small enough that neighbouring bubbles rarely overlap and the lines between
+         * them stay visible; the area still grows with the member count (radius ~ sqrt), compressed
+         * into MIN_RADIUS_DP … MAX_RADIUS_DP so a 2-member community stays visible and a 100-member
+         * one does not cover its neighbours. The edge planner trims lines to these rims and the
+         * renderer draws them, so both read this one definition.
+         */
+        const val MIN_RADIUS_DP = 6f
+        const val MAX_RADIUS_DP = 18f
+        /** Space left between a bundled line's end and the rim it points at, so the rim stays a clean circle. */
+        const val RIM_GAP_DP = 2f
+        /** A bubble's tap target reaches this far past its rim, and is at least [MIN_HIT_DP] in radius (a 6 dp disc is too small to hit). */
+        const val HIT_PAD_DP = 4f
+        const val MIN_HIT_DP = 20f
+
+        /** Radius in dp of the bubble of a community with [members] members. */
+        fun radiusDp(members: Int): Float = (3f + 1.6f * sqrt(members.toFloat())).coerceIn(MIN_RADIUS_DP, MAX_RADIUS_DP)
+
+        /** Tap radius in dp of that bubble, measured from its centre. */
+        fun hitRadiusDp(members: Int): Float = maxOf(radiusDp(members) + HIT_PAD_DP, MIN_HIT_DP)
 
         /** Camera scale at which a community of world radius [radius] fills [BUBBLE_FILL] of [width] px. */
         fun zoomScale(radius: Float, width: Float, minScale: Float, maxScale: Float): Float =

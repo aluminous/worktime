@@ -17,11 +17,12 @@ package us.alumino.worktime.map
  *   the end of the run), so a frame counts a fully visible group without touching its edges and
  *   draws its strongest levels without scanning the rest.
  * - Bundles drawn into bubbles. Both sides collapsed: one line at [bundleAlpha] (the strongest
- *   member edge's alpha) and the group's lowest level. One side collapsed: one line per distinct
- *   node of the other side s (0: [groupA], 1: [groupB]), [sideNode] [sideStart] 2g + s until
- *   [sideStart] 2g + s + 1, at its strongest edge's [sideAlpha] and lowest [sideLevel]. A bundled
- *   line takes the lowest level of the edges it stands for, so it is drawn whenever one of them
- *   would be.
+ *   member edge's alpha) and the group's lowest level, standing for [bundleEdges] edges. One side
+ *   collapsed: one line per distinct node of the other side s (0: [groupA], 1: [groupB]),
+ *   [sideNode] [sideStart] 2g + s until [sideStart] 2g + s + 1, at its strongest edge's [sideAlpha]
+ *   and lowest [sideLevel], standing for its [sideEdges] edges into the bubble. A bundled line takes
+ *   the lowest level of the edges it stands for, so it is drawn whenever one of them would be; its
+ *   width shows how many it stands for ([EdgeLod.widthClass]), its alpha how strong the best is.
  */
 class MapScene private constructor(
     val nodeFade: FloatArray,
@@ -44,6 +45,7 @@ class MapScene private constructor(
     val sideNode: IntArray,
     val sideAlpha: FloatArray,
     val sideLevel: IntArray,
+    val sideEdges: IntArray,
     /** Group of each community's internal edges, or -1. */
     private val internalGroup: IntArray,
 ) {
@@ -55,6 +57,9 @@ class MapScene private constructor(
     val levelCount: Int = edgeLevel.maxOrNull()?.plus(1) ?: 0
 
     fun communitySize(c: Int): Int = communityStart[c + 1] - communityStart[c]
+
+    /** Edges in group [g]: for a bundle, how many its bubble-to-bubble line stands for. */
+    fun bundleEdges(g: Int): Int = groupStart[g + 1] - groupStart[g]
 
     /** Edges with both ends in community [c]. */
     fun internalEdges(c: Int): Int = internalGroup[c].let { if (it < 0) 0 else groupStart[it + 1] - groupStart[it] }
@@ -178,12 +183,14 @@ class MapScene private constructor(
                 runStart[g + 1] = runLevels.size
             }
 
-            // Bundles: strongest edge overall, and strongest and lowest-level edge per distinct node on each side.
+            // Bundles: strongest edge overall, and per distinct node on each side its strongest and
+            // lowest-level edge and how many edges it has into the other community.
             val bundleAlpha = FloatArray(groups)
             val sideStart = IntArray(2 * groups + 1)
             val sideNodes = IntArrayList()
             val sideAlphas = FloatArrayList()
             val sideLevels = IntArrayList()
+            val sideCounts = IntArrayList()
             for (g in 0 until groups) {
                 for (side in 0..1) {
                     if (g >= internalGroups) {
@@ -203,7 +210,9 @@ class MapScene private constructor(
                                 sideNodes.add(node)
                                 sideAlphas.add(sAlpha[edge])
                                 sideLevels.add(sLevel[edge])
+                                sideCounts.add(1)
                             } else {
+                                sideCounts.setLast(sideCounts.last() + 1)
                                 if (sAlpha[edge] > sideAlphas.last()) sideAlphas.setLast(sAlpha[edge])
                                 if (sLevel[edge] < sideLevels.last()) sideLevels.setLast(sLevel[edge])
                             }
@@ -215,7 +224,8 @@ class MapScene private constructor(
             return MapScene(
                 fade, communityOf, cStart, cNodes, cFade, groupA, groupB, gStart,
                 sa, sb, sAlpha, sLevel, runStart, runLevels.toArray(), runEnds.toArray(),
-                bundleAlpha, sideStart, sideNodes.toArray(), sideAlphas.toArray(), sideLevels.toArray(), internalGroup,
+                bundleAlpha, sideStart, sideNodes.toArray(), sideAlphas.toArray(), sideLevels.toArray(),
+                sideCounts.toArray(), internalGroup,
             )
         }
     }

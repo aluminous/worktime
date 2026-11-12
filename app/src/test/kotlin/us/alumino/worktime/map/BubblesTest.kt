@@ -86,4 +86,25 @@ class BubblesTest {
         next.at(Bubbles.EXPAND_MS * ms, px = 130f)
         assertEquals(1f, next.expansion[0])
     }
+
+    @Test
+    fun radiusGrowsWithTheSquareRootOfTheMembersWithinClamps() {
+        // (3 + 1.6 · √members) dp, clamped to 6 … 18 dp.
+        assertEquals(6f, Bubbles.radiusDp(2), 1e-6f) // 5.26 → 6
+        assertEquals(6.2f, Bubbles.radiusDp(4), 1e-5f)
+        assertEquals(11f, Bubbles.radiusDp(25), 1e-5f)
+        assertEquals(17.4f, Bubbles.radiusDp(81), 1e-5f)
+        assertEquals(18f, Bubbles.radiusDp(100), 1e-6f) // 19 → 18
+        assertEquals(18f, Bubbles.radiusDp(5_000), 1e-6f)
+        val radii = (2..200).map { Bubbles.radiusDp(it) }
+        assertEquals(radii.sorted(), radii)
+    }
+
+    @Test
+    fun tapTargetIsAtLeastTwentyDp() {
+        assertEquals(20f, Bubbles.hitRadiusDp(2), 1e-6f) // 6 + 4 < 20
+        assertEquals(20f, Bubbles.hitRadiusDp(36), 1e-5f) // 12.6 + 4 < 20
+        assertEquals(21.4f, Bubbles.hitRadiusDp(81), 1e-5f) // past 16 dp: radius + 4
+        assertEquals(22f, Bubbles.hitRadiusDp(1_000), 1e-6f)
+    }
 }

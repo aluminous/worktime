@@ -102,8 +102,8 @@ Full checklist: "Verification" section of the plan. Quick pointers:
   screen is `ui/map/`: `MapScreen` (scaffold, menu, dialogs), `MapCanvas` (camera, gestures, frame
   loop, tour), `MapRenderer` (draw passes, native `Paint`s, `NodeStyles`), `NodeSheet`, `LabelOcclusion`,
   `MapTour`. The pure per-frame logic is in `map/`: `EdgeLod` (edge levels, line budget
-  `EDGE_BUDGET`, batching), `Bubbles` (collapse / expand), `FrameGeometry` (positions during a
-  layout move, community circles). Draw code must not allocate, look anything up by BSSID or write
+  `EDGE_BUDGET`, bundled-line widths, batching), `Bubbles` (collapse / expand, bubble radius and tap
+  target), `FrameGeometry` (positions during a layout move, community circles). Draw code must not allocate, look anything up by BSSID or write
   state; MapBenchmark times the per-frame part. How it works and how to tune: `docs/map-perf.md`.
 - The map reads the long-term aggregates `bssid_node` / `bssid_pair` (`map/Aggregates`, upserted per scan in the sightings' transaction; at most once a day, in that transaction, nodes not seen for 365 days and pairs seen only once and not for 30 days are pruned, `Prefs.aggregatesPrunedAtMs`); `Aggregates.rebuild` recreates them from raw sightings (startup backfill, map ⋮ "Rebuild map data"); `--ei bench 50` on `DebugTriggerReceiver` times a 1 225-pair update.
 - Settings' "Stored data" counts come from `DataStatsDao` (read-only aggregate `Flow`s; no entities).

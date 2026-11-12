@@ -318,8 +318,9 @@ internal fun MapCanvas(
             }
             .pointerInput(drawn) {
                 detectTapGestures { pos ->
-                    // Bubbles first: a tap zooms until the community fills most of the width,
-                    // which takes it past the expand threshold.
+                    // Bubbles first, the nearest whose tap target (larger than small bubbles) holds
+                    // the tap: it zooms until the community fills most of the width, which takes it
+                    // past the expand threshold.
                     var bubble = -1
                     var bubbleDist = Float.MAX_VALUE
                     for (c in 0 until scene.communityCount) {
@@ -327,7 +328,7 @@ internal fun MapCanvas(
                         val dx = ox + geometry.centroidX[c] * scale - pos.x
                         val dy = oy + geometry.centroidY[c] * scale - pos.y
                         val dist = sqrt(dx * dx + dy * dy)
-                        if (dist <= styles.bubbleRadius[c] + 4.dp.toPx() && dist < bubbleDist) {
+                        if (dist <= Bubbles.hitRadiusDp(scene.communitySize(c)).dp.toPx() && dist < bubbleDist) {
                             bubble = c
                             bubbleDist = dist
                         }

@@ -432,10 +432,21 @@ layout move and community circles — `map/FrameGeometry.kt`; camera, gestures a
   cut by the screen edge are culled edge by edge (segment bounding box against the view).
 - **Bundles.** Edges between two communities are one group. If one side is a bubble, they are drawn
   as one line per node of the other side (both bubbles: one line), at the strongest member edge's
-  alpha and the lowest member level, and count against the budget like edges. While either side is
-  mid-transition its edges are drawn individually between the animated positions, also under the budget.
-- **Batching.** Lines go into 16 alpha buckets (alpha rounded to 1/16) of reusable `FloatArray`s,
-  one `Canvas.drawLines` each: same-colour translucent lines blend the same in any order.
+  alpha and the lowest member level, and count against the budget like edges. A bundled line ends
+  2 dp short of each bubble's rim (a node's line starts at the node's centre); if two bubbles touch
+  or overlap, or a node lies inside the bubble, there is no line and nothing is counted. Its width
+  says how many edges it stands for (`MapScene.bundleEdges` / `sideEdges`): 1 dp for one, + 0.75 dp
+  per doubling, up to 4 dp at 16 (`EdgeLod.widthClass`, rounded to five classes); its alpha says how
+  strong the strongest is. Individual edges are 1 dp. While either side is mid-transition its edges
+  are drawn individually between the animated positions, also under the budget.
+- **Bubbles.** Radius `(3 + 1.6·√members)` dp, clamped to 6–18 dp (`Bubbles.radiusDp`, read by the
+  planner for rim trimming and by the renderer), at the community's centroid. A translucent fill
+  (55 % of the theme's) with a 1 dp outline, or a 2.5 dp rim in the colours of up to four locations
+  among its members (equal arcs clockwise from 12 o'clock, most members first); the member count only
+  from two digits up and where it fits with 3 dp to spare on each side (from about 18 members); the last-scan ring outside. Tap target `max(radius + 4, 20)` dp, nearest bubble first.
+- **Batching.** Lines go into 5 width classes × 16 alpha buckets (alpha rounded to 1/16) of reusable
+  `FloatArray`s, one `Canvas.drawLines` per non-empty batch: same-colour translucent lines blend the
+  same in any order. Nearly every line is a 1 dp edge, so a frame makes about 16–30 calls.
 - **Everything else per frame** reads per-index arrays (`NodeStyles`: colours, icons, radii, orders;
   `MapScene`: fades, communities) and reusable scratch (`SceneScratch`, `LabelOcclusion` on primitive
   arrays); labels and counts are drawn with native `Paint`s built from the Material text styles and
