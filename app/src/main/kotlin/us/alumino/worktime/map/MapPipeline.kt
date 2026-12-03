@@ -12,7 +12,8 @@ import us.alumino.worktime.data.MapVersion
  * what [LayoutStore] keeps and what the next refresh aligns to. [sinceMs] is the earliest
  * first sighting in the aggregates (the map's horizon). [version] and [grouping] are what
  * it was built from, for [MapStore]'s staleness check. [scene] is what drawing needs in flat
- * arrays ([MapScene]).
+ * arrays ([MapScene]), its recency fading computed as at [nowMs] (kept so a sub-snapshot,
+ * [component], fades the same).
  */
 class MapSnapshot(
     val graph: CoGraph,
@@ -23,6 +24,7 @@ class MapSnapshot(
     val sinceMs: Long?,
     val version: MapVersion,
     val grouping: Boolean,
+    val nowMs: Long,
 ) {
     private val index = HashMap<String, Int>(graph.nodes.size * 2).apply {
         graph.nodes.forEachIndexed { i, n -> put(n.bssid, i) }
@@ -85,6 +87,6 @@ object MapPipeline {
         timer.lap("communities")
         val scene = MapScene.build(graph, communities, nowMs)
         timer.lap("scene")
-        return MapSnapshot(graph, aligned, reference, communities, scene, sinceMs, version, grouping)
+        return MapSnapshot(graph, aligned, reference, communities, scene, sinceMs, version, grouping, nowMs)
     }
 }

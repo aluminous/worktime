@@ -66,6 +66,10 @@ private class Drawn(
     val scratch: SceneScratch,
     val from: FloatArray?,
     val animated: Boolean,
+    /** The filter ([MapCanvas]'s focus) of [snapshot]. */
+    val focus: String?,
+    /** [snapshot] applies a new filter: the camera moves to the fit even if zoomed in. */
+    val refit: Boolean,
 ) {
     /** The camera has been moved for [from] (once, even if the canvas size changes later). */
     var handled = false
@@ -80,7 +84,8 @@ private class Drawn(
 private class Move(
     val anchor: Int,
     val s0: Float, val ox0: Float, val oy0: Float,
-    val s1: Float, val ox1: Float, val oy1: Float,
+    // The target view: retargeted when the canvas changes size mid-glide (see the fit effect).
+    var s1: Float, var ox1: Float, var oy1: Float,
 ) {
     var startNanos = -1L
 }
@@ -100,6 +105,9 @@ private data class Wake(val scale: Float, val moves: Int, val selectedCommunity:
  * State: the camera (scale, offset; written by gestures, bubble taps, the move and the tour) and
  * [Drawn]. Animations (bubble transitions, layout moves) are advanced by one frame loop that runs
  * only while something animates and bumps a tick the draw reads; the draw itself only reads state.
+ *
+ * [focus] names the filter [d] is drawn with (MapScreen's "Show only connected", null for the full
+ * map): a new snapshot with a new non-null focus ends with the camera at its fit even when zoomed in.
  */
 @Composable
 internal fun MapCanvas(
@@ -111,6 +119,7 @@ internal fun MapCanvas(
     onSelect: (Int) -> Unit,
     openedAt: Long,
     modifier: Modifier = Modifier,
+    focus: String? = null,
 ) {
     val scene = d.scene
     val n = scene.nodeCount
@@ -160,7 +169,11 @@ internal fun MapCanvas(
         // Decide bubbles before the first draw of a new snapshot (the camera, if any, is unchanged).
         val s = Snapshot.withoutReadObservation { scale }
         if (s > 0f) bubbles.update(System.nanoTime(), s, geometry, collapsePx, expandPx, selectedCommunity, animate, EASE)
-        Drawn(d, geometry, bubbles, if (same) prev.scratch else SceneScratch(d), from, from != null && animate).also { previous[0] = it }
+        // Applying a filter (a new focus) fits the camera to it; a background refresh of the same
+        // filter, or clearing it, keeps the usual anchor / glide behaviour.
+        val refit = from != null && focus != null && focus != prev?.focus
+        Drawn(d, geometry, bubbles, if (same) prev.scratch else SceneScratch(d), from, from != null && animate, focus, refit)
+            .also { previous[0] = it }
     }
     val geometry = drawn.geometry
     val bubbles = drawn.bubbles
@@ -207,7 +220,7 @@ internal fun MapCanvas(
         val s = 0.85f * min(size.width / w, size.height / h)
         val fx = size.width / 2f - (bounds[0] + bounds[2]) / 2f * s
         val fy = size.height / 2f - (bounds[1] + bounds[3]) / 2f * s
-        val wasFit = scale == 0f || (abs(scale / fitScale - 1f) < 1e-3f && abs(ox - fit[0]) < 1f && abs(oy - fit[1]) < 1f)
+        val wasFit = drawn.refit || scale == 0f || (abs(scale / fitScale - 1f) < 1e-3f && abs(ox - fit[0]) < 1f && abs(oy - fit[1]) < 1f)
         val from = drawn.from
         if (from != null && !drawn.handled) {
             drawn.handled = true
@@ -229,9 +242,18 @@ internal fun MapCanvas(
                 }
             }
         } else {
-            scale = s
-            ox = fx
-            oy = fy
+            val m = move[0]
+            if (m != null && m.anchor < 0) {
+                // A glide to the fit is under way (e.g. the filter bar appeared or went with the new
+                // snapshot, resizing the canvas): let it end at the fit of the new size.
+                m.s1 = s
+                m.ox1 = fx
+                m.oy1 = fy
+            } else {
+                scale = s
+                ox = fx
+                oy = fy
+            }
         }
         fitScale = s
         fit[0] = fx
@@ -278,13 +300,13 @@ internal fun MapCanvas(
             val bounds = FloatArray(4)
             geometry.bounds(bounds)
             val fitView = TourPath.View((bounds[0] + bounds[2]) / 2f, (bounds[1] + bounds[3]) / 2f, fitScale)
-            val focus = TourPath.focus(scene, geometry, size.width.toFloat(), fitScale * 0.5f, fitScale * 50f)
+            val tourFocus = TourPath.focus(scene, geometry, size.width.toFloat(), fitScale * 0.5f, fitScale * 50f)
             val start = SystemClock.elapsedRealtime()
             tour.start()
             try {
                 for (frame in 0 until TourPath.FRAMES) {
                     withFrameNanos { }
-                    val v = TourPath.view(frame, fitView, focus, fitScale * 50f, bounds[0], bounds[2], size.width.toFloat())
+                    val v = TourPath.view(frame, fitView, tourFocus, fitScale * 50f, bounds[0], bounds[2], size.width.toFloat())
                     tour.frame = frame
                     scale = v.scale
                     ox = size.width / 2f - v.x * v.scale

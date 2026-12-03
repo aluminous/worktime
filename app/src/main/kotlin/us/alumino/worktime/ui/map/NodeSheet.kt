@@ -48,10 +48,22 @@ import us.alumino.worktime.ui.LocationDot
 import us.alumino.worktime.ui.SectionHeader
 
 /** The SSIDs of a node's members ("Guest / Office"), or "Hidden network". */
-private fun Node.title(): String = ssids.joinToString(" / ").ifEmpty { "Hidden network" }
+internal fun Node.title(): String = ssids.joinToString(" / ").ifEmpty { "Hidden network" }
 
 @Composable
-internal fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>, lastRssi: Int?, forSlot: Boolean) {
+internal fun NodeSheet(
+    g: CoGraph,
+    i: Int,
+    locations: List<LocationWithBssids>,
+    lastRssi: Int?,
+    forSlot: Boolean,
+    /** Nodes in [i]'s connected component when filtering to it would hide something, else null. */
+    connected: Int?,
+    /** The map is filtered: offer "Show all" instead. */
+    filtered: Boolean,
+    /** Applies the filter to [i]'s component, or clears it when [filtered]; closes the sheet. */
+    onFocus: () -> Unit,
+) {
     val node = g.nodes[i]
     val repo = App.instance.locations
     val scope = rememberCoroutineScope()
@@ -153,6 +165,10 @@ internal fun NodeSheet(g: CoGraph, i: Int, locations: List<LocationWithBssids>, 
                         label = { Text("New location…") },
                         leadingIcon = { AppIcon(R.drawable.ic_add, contentDescription = null, size = 18.dp) },
                     )
+                }
+                when {
+                    filtered -> TextButton(onClick = onFocus) { Text("Show all") }
+                    connected != null -> TextButton(onClick = onFocus) { Text("Show only connected ($connected)") }
                 }
             }
         }

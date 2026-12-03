@@ -1,6 +1,7 @@
 package us.alumino.worktime.ui.map
 
 import android.os.SystemClock
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -34,22 +35,29 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.withContext
 import us.alumino.worktime.App
 import us.alumino.worktime.R
 import us.alumino.worktime.data.LastScanSighting
 import us.alumino.worktime.data.LocationWithBssids
 import us.alumino.worktime.data.Sightings
 import us.alumino.worktime.map.MapSnapshot
+import us.alumino.worktime.map.component
+import us.alumino.worktime.map.componentOf
 import us.alumino.worktime.ui.AppIcon
 import us.alumino.worktime.ui.BackButton
 import us.alumino.worktime.ui.EmptyState
@@ -89,11 +97,31 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
     var grouping by remember { mutableStateOf(App.instance.prefs.mapGroupAps) }
     var menuOpen by remember { mutableStateOf(false) }
     var confirmRebuild by remember { mutableStateOf(false) }
+    // "Show only connected": the BSSID (group key) of the node whose connected component the map is
+    // filtered to. Found by member (nodeOf), so it survives a refresh that renumbers the nodes and,
+    // where possible, a grouping toggle that changes the node's key.
+    var focus by rememberSaveable { mutableStateOf<String?>(null) }
+    // The node is gone from a new snapshot (e.g. after a rebuild): drop the filter.
+    LaunchedEffect(data) { if (data != null && focus != null && data.nodeOf(focus!!) == null) focus = null }
+    // The filtered snapshot, built off the main thread once per (snapshot, focus). Until it is ready
+    // the value still holds the previous one, so the map keeps drawing what it drew.
+    val focused by produceState<Focused?>(null, data, focus) {
+        val full = data
+        val key = focus
+        val node = if (full == null || key == null) null else full.nodeOf(key)
+        value = if (full == null || key == null || node == null) null
+        else Focused(key, withContext(Dispatchers.Default) { full.component(node) })
+    }
+    // What the canvas and the sheet show: every index below is into this snapshot.
+    val f = focused.takeIf { focus != null }
+    val shown = f?.snapshot ?: data
+    val shownFocus = f?.key
+    BackHandler(enabled = focus != null) { focus = null }
     // By BSSID (group key), so a refresh that renumbers the nodes keeps the sheet on the same node.
     var selected by remember { mutableStateOf<String?>(null) }
-    val selectedIndex = selected?.let { data?.indexOf(it) }
+    val selectedIndex = selected?.let { shown?.indexOf(it) }
     // The node is gone from a new snapshot (e.g. after a rebuild): close its sheet for good.
-    LaunchedEffect(data) { if (data != null && selected != null && selectedIndex == null) selected = null }
+    LaunchedEffect(shown) { if (shown != null && selected != null && selectedIndex == null) selected = null }
     val busy = state.refreshing
 
     val other = MaterialTheme.colorScheme.outline
@@ -165,15 +193,18 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
                         )
                     }
                     Legend(locations, other, lastScan, slotStartMs.takeIf { forSlot })
+                    val s = shown ?: d
+                    if (shownFocus != null) FocusBar(s, shownFocus, onClear = { focus = null })
                     MapCanvas(
-                        d,
+                        s,
                         locations = locations,
                         highlighted = highlighted,
                         other = other,
                         selected = selectedIndex,
-                        onSelect = { selected = d.graph.nodes[it].bssid },
+                        onSelect = { selected = s.graph.nodes[it].bssid },
                         openedAt = openedAt,
                         modifier = Modifier.fillMaxWidth().weight(1f),
+                        focus = shownFocus,
                     )
                 }
             }
@@ -202,12 +233,56 @@ fun MapScreen(slotStartMs: Long, onBack: () -> Unit) {
         )
     }
 
-    val d = data
+    val d = shown
     val node = selectedIndex
     if (d != null && node != null) {
         ModalBottomSheet(onDismissRequest = { selected = null }) {
             val best = d.graph.nodes[node].members.mapNotNull { lastRssi[it] }.maxOrNull()
-            NodeSheet(d.graph, node, locations, best, forSlot)
+            val connected = remember(d, node) { d.graph.componentOf(node).size }
+            NodeSheet(
+                d.graph, node, locations, best, forSlot,
+                // Nothing to filter when the component is everything shown, or the node alone.
+                connected = connected.takeIf { it in 2 until d.graph.nodes.size },
+                filtered = focus != null,
+                onFocus = {
+                    focus = if (focus != null) null else d.graph.nodes[node].bssid
+                    selected = null
+                },
+            )
+        }
+    }
+}
+
+/** A filtered map: the focus key and the snapshot of its component ([MapSnapshot.component]). */
+private class Focused(val key: String, val snapshot: MapSnapshot)
+
+/** "Connected to Office (dd:69:ed) · 12 BSSIDs · 30 links" over a filtered map [d], with a button that clears the filter. */
+@Composable
+private fun FocusBar(d: MapSnapshot, key: String, onClear: () -> Unit) {
+    val g = d.graph
+    val node = d.nodeOf(key)?.let { g.nodes[it] }
+    val bssids = g.nodes.sumOf { it.members.size }
+    val aps = if (bssids > g.nodes.size) " · ${g.nodes.size} APs" else ""
+    val links = if (g.edges.size == 1) "1 link" else "${g.edges.size} links"
+    Row(
+        Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 16.dp)
+            .background(MaterialTheme.colorScheme.secondaryContainer, MaterialTheme.shapes.small)
+            .padding(start = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            (node?.let { "Connected to ${it.title()} (${it.shortLabel})" } ?: "Connected") +
+                " · ${Format.bssids(bssids)}$aps · $links",
+            Modifier.weight(1f),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSecondaryContainer,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        IconButton(onClick = onClear) {
+            AppIcon(R.drawable.ic_close, contentDescription = "Show all", size = 18.dp)
         }
     }
 }

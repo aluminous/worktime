@@ -105,6 +105,11 @@ Full checklist: "Verification" section of the plan. Quick pointers:
   `EDGE_BUDGET`, bundled-line widths, batching), `Bubbles` (collapse / expand, bubble radius and tap
   target), `FrameGeometry` (positions during a layout move, community circles). Draw code must not allocate, look anything up by BSSID or write
   state; MapBenchmark times the per-frame part. How it works and how to tune: `docs/map-perf.md`.
+- Map filter ("Show only connected" in `NodeSheet`): `MapScreen` keeps the focused node's BSSID (`rememberSaveable`,
+  found again with `nodeOf`, so it survives refreshes and grouping toggles) and draws `MapSnapshot.component(node)`
+  (`map/MapFocus`, built on `Dispatchers.Default`): an ordinary snapshot of that connected component with its solved
+  shape, so the canvas, bubbles and edge budget work unchanged. The bar above the canvas or system back clears it;
+  `MapCanvas`'s `focus` parameter makes applying a filter end at the fit even when zoomed in.
 - The map reads the long-term aggregates `bssid_node` / `bssid_pair` (`map/Aggregates`, upserted per scan in the sightings' transaction; at most once a day, in that transaction, nodes not seen for 365 days and pairs seen only once and not for 30 days are pruned, `Prefs.aggregatesPrunedAtMs`); `Aggregates.rebuild` recreates them from raw sightings (startup backfill, map ⋮ "Rebuild map data"); `--ei bench 50` on `DebugTriggerReceiver` times a 1 225-pair update.
 - Settings' "Stored data" counts come from `DataStatsDao` (read-only aggregate `Flow`s; no entities).
 - Locations are shown as `LocationChip` / `LocationDot` (colour + icon from
