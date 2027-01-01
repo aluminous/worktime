@@ -57,9 +57,12 @@ a failure seen on the device, with a comment).
   for the test build type (`debug`); `src/testDebug` covers the shared debug tools.
 
 Releases: what is merged into `main` (docs aside) goes to the internal testers.
-`.github/workflows/android.yml` tests and builds the bundle, then aluminous/actions' `android-release.yml`
-signs it with `release/keys/upload.p12` and rolls it out. The keystore and its password file are in the
-repo encrypted with git-secret (`git secret reveal`; never commit the plain files).
+`.github/workflows/android.yml` tests and builds the APK and the bundle, then aluminous/actions'
+`android-release.yml` signs both and rolls the bundle out; a run keeps them for 30 days as `signed`.
+`release/keys/worktime.p12` has two keys: `worktime-signing` is the app's own, which phones know it by (Google
+Play signs with it too, so an APK signed here installs over the one from Play), `worktime-upload` signs only
+what is sent to Play. The keystore and its password file are in the repo encrypted with git-secret
+(`git secret reveal`; never commit the plain files).
 
 Map performance method and baseline numbers: `docs/map-perf.md` (start the AVD with `-gpu host` for
 frame numbers; the default headless renderer is software).
