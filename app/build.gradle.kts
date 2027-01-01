@@ -17,13 +17,22 @@ android {
         applicationId = "us.alumino.worktime"
         minSdk = 34
         targetSdk = 36
-        versionCode = 1
+        // CI passes -PversionCode (minutes since 1970): Google Play wants a higher one each time.
+        versionCode = providers.gradleProperty("versionCode").map { it.toInt() }.getOrElse(1)
         versionName = "0.1.0"
     }
 
     buildTypes {
         debug {
             applicationIdSuffix = ".debug"
+        }
+        // For Google Play: optimised like `fast`, without the debug tools. Left unsigned here;
+        // the shared workflow in aluminous/actions signs it (.github/workflows/android.yml).
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+            signingConfig = null
         }
         // Debug's app id and signing key (so `adb install -r` swaps debug <-> fast and keeps the
         // data) and its debug tools, but not debuggable and R8-optimised: the build for daily use
