@@ -1,6 +1,6 @@
-# Tests the app and builds the bundle for Google Play after each change on main, and on any branch when it is started by hand.
-# The job "build" runs code from many dependencies, so it knows no secret. On main, the job "release" then signs the bundle and
-# rolls it out to the internal testers. That part is shared with other apps: github.com/aluminous/actions, "Android release".
+# Tests the app and builds it and the bundle for Google Play after each change on main, and on any branch when it is started by hand.
+# The job "build" runs code from many dependencies, so it knows no secret. On main, the job "release" then signs both with
+# WorkTime's own keys and rolls the bundle out to the internal testers. That part is shared with other apps: github.com/aluminous/actions, "Android release".
 name: Android
 
 on:
@@ -40,12 +40,16 @@ jobs:
       - name: Test
         run: ./gradlew testDebugUnitTest
       # minutes since 1970: always more than the last time, as Google Play wants it
-      - name: Build the bundle
-        run: ./gradlew bundleRelease -PversionCode=$(($(date +%s) / 60))
+      - name: Build the app and the bundle
+        run: |
+          ./gradlew assembleRelease bundleRelease -PversionCode=$(($(date +%s) / 60))
+          mkdir out
+          cp app/build/outputs/apk/release/app-release-unsigned.apk out/worktime.apk
+          cp app/build/outputs/bundle/release/app-release.aab out/worktime.aab
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: unsigned
-          path: app/build/outputs/bundle/release/app-release.aab
+          path: out/
           if-no-files-found: error
           retention-days: 7
 
@@ -58,8 +62,13 @@ jobs:
     uses: aluminous/actions/.github/workflows/android-release.yml@72ac2ff390e7deb21375711502b022f58fa0a27a # v1
     with:
       package: us.alumino.worktime
-      keystore: release/keys/upload.p12
+      keystore: release/keys/worktime.p12
       password-file: release/keys/signing.env
+      # both as Play Console shows them under App signing
+      upload-alias: worktime-upload
       upload-certificate: C8:97:CA:32:A1:4A:FB:26:EF:C7:1E:F3:A0:71:33:F5:3E:D1:05:23:50:3E:4B:18:4D:63:F2:EF:6D:DE:3D:40
+      app-alias: worktime-signing
+      app-certificate: 9F:3C:40:FA:9C:86:07:91:3E:D3:9A:21:02:54:82:3E:BA:D9:20:D7:03:CB:72:86:04:A5:13:EC:C1:AF:5D:26
+      keep-signed-days: 30
     secrets:
       CI_GPG_PRIVATE_KEY: ${{ secrets.CI_GPG_PRIVATE_KEY }} # of the environment "release"

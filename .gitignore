@@ -8,6 +8,6 @@ local.properties
 gradle/gradle-daemon-jvm.properties
 .gitsecret/keys/random_seed
 !*.secret
-release/keys/upload.p12
 release/keys/signing.env
 .gitsecret/keys/pubring.kbx~
+release/keys/worktime.p12
