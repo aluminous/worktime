@@ -1,6 +1,6 @@
 # WorkTime
 
-Personal, sideloaded Android app (package `us.alumino.worktime`; the `debug` and `fast` builds
+Personal Android app, sideloaded and on Google Play's internal testing track (package `us.alumino.worktime`; the `debug` and `fast` builds
 share `us.alumino.worktime.debug`) that logs time at work by detecting the office's
 hidden Wi-Fi BSSIDs in short scan windows around each half hour. Design and
 work-package plan: `~/.claude/plans/in-a-new-directory-deep-pike.md`.
@@ -51,8 +51,15 @@ a failure seen on the device, with a comment).
 - `debug`: `run-as` (e.g. pulling the DB), Android Studio tooling, layout inspector, Compose previews.
 - `fast`: daily use on the phone and **every performance number** (debuggable ART is several times
   slower: see `docs/map-perf.md`). Run `cmd package compile -m speed` after each install.
+- `release`: what Google Play gets, R8-optimised like `fast`, without the debug tools, unsigned. Its id
+  `us.alumino.worktime` makes it a separate app on the phone, with its own data.
 - There are no `testFastUnitTest` / `testReleaseUnitTest` tasks: AGP 9 creates host unit tests only
   for the test build type (`debug`); `src/testDebug` covers the shared debug tools.
+
+Releases: what is merged into `main` (docs aside) goes to the internal testers.
+`.github/workflows/android.yml` tests and builds the bundle, then aluminous/actions' `android-release.yml`
+signs it with `release/keys/upload.p12` and rolls it out. The keystore and its password file are in the
+repo encrypted with git-secret (`git secret reveal`; never commit the plain files).
 
 Map performance method and baseline numbers: `docs/map-perf.md` (start the AVD with `-gpu host` for
 frame numbers; the default headless renderer is software).

@@ -1,0 +1,65 @@
+# Tests the app and builds the bundle for Google Play after each change on main, and on any branch when it is started by hand.
+# The job "build" runs code from many dependencies, so it knows no secret. On main, the job "release" then signs the bundle and
+# rolls it out to the internal testers. That part is shared with other apps: github.com/aluminous/actions, "Android release".
+name: Android
+
+on:
+  push:
+    branches: [main]
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - LICENSE
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash # named, so that a failure inside a pipe counts
+
+concurrency: # a newer push to main cancels the run before it: only the newest goes to the testers
+  group: android-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: Install the Android platform
+        run: (yes || true) | "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install 'platforms;android-36.1' > /dev/null
+      - name: Test
+        run: ./gradlew testDebugUnitTest
+      # minutes since 1970: always more than the last time, as Google Play wants it
+      - name: Build the bundle
+        run: ./gradlew bundleRelease -PversionCode=$(($(date +%s) / 60))
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: unsigned
+          path: app/build/outputs/bundle/release/app-release.aab
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write # says to Google which job this is. There is no key
+    uses: aluminous/actions/.github/workflows/android-release.yml@72ac2ff390e7deb21375711502b022f58fa0a27a # v1
+    with:
+      package: us.alumino.worktime
+      keystore: release/keys/upload.p12
+      password-file: release/keys/signing.env
+      upload-certificate: C8:97:CA:32:A1:4A:FB:26:EF:C7:1E:F3:A0:71:33:F5:3E:D1:05:23:50:3E:4B:18:4D:63:F2:EF:6D:DE:3D:40
+    secrets:
+      CI_GPG_PRIVATE_KEY: ${{ secrets.CI_GPG_PRIVATE_KEY }} # of the environment "release"
