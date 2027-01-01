@@ -48,3 +48,18 @@ jobs:
           path: app/build/outputs/bundle/release/app-release.aab
           if-no-files-found: error
           retention-days: 7
+
+  release:
+    needs: build
+    if: github.ref == 'refs/heads/main'
+    permissions:
+      contents: read
+      id-token: write # says to Google which job this is. There is no key
+    uses: aluminous/actions/.github/workflows/android-release.yml@72ac2ff390e7deb21375711502b022f58fa0a27a # v1
+    with:
+      package: us.alumino.worktime
+      keystore: release/keys/upload.p12
+      password-file: release/keys/signing.env
+      upload-certificate: C8:97:CA:32:A1:4A:FB:26:EF:C7:1E:F3:A0:71:33:F5:3E:D1:05:23:50:3E:4B:18:4D:63:F2:EF:6D:DE:3D:40
+    secrets:
+      CI_GPG_PRIVATE_KEY: ${{ secrets.CI_GPG_PRIVATE_KEY }} # of the environment "release"
